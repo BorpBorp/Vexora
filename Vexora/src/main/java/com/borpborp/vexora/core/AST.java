@@ -15,11 +15,13 @@ public final class AST {
         int line();
     }
 
-    public record FunctionParameter(String typeName, String name) {}
+    public record TypeRef(String name, boolean nullable) {}
 
-    public record LocalDeclaration(String typeName, String name, Expression initializer, int line) implements Statement {}
+    public record FunctionParameter(TypeRef typeName, String name) {}
 
-    public record FunctionDeclaration(String name, List<FunctionParameter> parameters, List<Statement> functionBody, int line) implements Statement {}
+    public record LocalDeclaration(TypeRef typeName, String name, Expression initializer, int line) implements Statement {}
+
+    public record FunctionDeclaration(String name, List<FunctionParameter> parameters, TypeRef returnType, List<Statement> functionBody, int line) implements Statement {}
 
     public record IfStatement(Expression condition, List<Statement> thenBody, List<Statement> elseBody, int line) implements Statement {}
 
