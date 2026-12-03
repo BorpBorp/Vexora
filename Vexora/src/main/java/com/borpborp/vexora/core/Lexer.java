@@ -11,7 +11,7 @@ public final class Lexer {
         ON, FUNCTION, LOCAL, IF, THEN, RETURN, TRUE, FALSE, INT, DOUBLE, FLOAT, STRING, BOOLEAN, LPAREN, RPAREN, COMMA, PLUS,
         MINUS, STAR, SLASH, EOF, EOL, END, RBRACE, LBRACE, DOT, ASSIGN, ELSE, INT_LIT, DOUBLE_LIT, FLOAT_LIT, STRING_LIT, IDENT,
         INTERP_START, INTERP_END, EQUALS, LESS_THAN, GREATER_THAN, OR, AND, NOT, GREATER_THAN_EQUALS, LESS_THAN_EQUALS, NOT_EQUALS,
-        NULLABLE, COLON
+        NULLABLE, COLON, NULL
     }
 
     public enum LexerState {
@@ -40,7 +40,8 @@ public final class Lexer {
         Map.entry("and", TokenType.AND),
         Map.entry("or", TokenType.OR),
         Map.entry("not", TokenType.NOT),
-        Map.entry("is", TokenType.EQUALS)
+        Map.entry("is", TokenType.EQUALS),
+        Map.entry("null", TokenType.NULL)
     );
 
     public record Token(TokenType type, String lexeme, int line) {}
