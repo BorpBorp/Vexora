@@ -13,6 +13,8 @@ public record AnalyzedScript(
     Map<AST.Expression, Method> javaMembers,
     Map<AST.ScriptEventHandler, Class<?>> events,
     Map<AST.ScriptEventHandler, Method> eventParams,
+    Map<AST.FunctionDeclaration, VType.FunctionType> functionTypes,
+    Map<AST.Statement, Symbol> declarations,
     List<Diagnostic> diagnostics
 ) {
     public boolean hasErrors() {

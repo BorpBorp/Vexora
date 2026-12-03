@@ -126,6 +126,7 @@ public final class AnalyzerSelfTest {
         expectError("Java call that may fire a handler", "local s: string? = \"a\"\non playerQuit { s = null }\nif s != null then\nserver.broadcast(\"x\")\nlocal n = s.length()\nend\n", "might be null");
         expectClean("handler-local null check survives Java calls", "on playerJoin(player) {\nlocal t: string? = null\nt = player.name\nif t != null {\nplayer.sendMessage(t)\nplayer.sendMessage(t)\n}\n}\n");
         expectReuseRejected();
+        expectExposedTypes();
 
         String summary = passed + " passed, " + failed + " failed";
         if (failed == 0) logger.info("=== self-test done: " + summary + " ===");
@@ -174,6 +175,24 @@ public final class AnalyzerSelfTest {
         } catch (IllegalStateException e) {
             pass("analyzer reuse is rejected");
         }
+    }
+
+    private void expectExposedTypes() {
+        String label = "function types and local symbols are exposed";
+        AnalyzedScript result = analyze(label, "function add(int a, int b) { return a + b }\nlocal x = add(1, 2)\nlocal y: string?\n");
+        if (result == null) return;
+
+        AST.FunctionDeclaration add = result.script().functions().getFirst();
+        VType.FunctionType addType = result.functionTypes().get(add);
+        Symbol x = result.declarations().get(result.script().topLevel().get(0));
+        Symbol y = result.declarations().get(result.script().topLevel().get(1));
+
+        boolean ok = addType != null && addType.returnType() == VType.Prim.INT
+            && addType.params().equals(java.util.List.of(VType.Prim.INT, VType.Prim.INT))
+            && x != null && x.type() == VType.Prim.INT
+            && y != null && y.type().equals(new VType.Nullable(VType.Prim.STRING));
+        if (ok) pass(label);
+        else fail(label, "add=" + addType + ", x=" + x + ", y=" + y);
     }
 
     private static String inferredChain(int length) {

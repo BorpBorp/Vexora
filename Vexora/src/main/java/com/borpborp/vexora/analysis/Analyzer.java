@@ -32,6 +32,7 @@ public final class Analyzer {
     private static final class FunctionInfo {
         final AST.FunctionDeclaration declaration;
         final List<VType> paramTypes;
+        Symbol symbol;
         Scope parent;
         VType returnType;
         CheckState state = CheckState.UNCHECKED;
@@ -51,6 +52,8 @@ public final class Analyzer {
     private final Map<AST.Expression, Method> javaMembers = new IdentityHashMap<>();
     private final Map<AST.ScriptEventHandler, Class<?>> handlerEvents = new IdentityHashMap<>();
     private final Map<AST.ScriptEventHandler, Method> eventParams = new IdentityHashMap<>();
+    private final Map<AST.FunctionDeclaration, VType.FunctionType> functionTypes = new IdentityHashMap<>();
+    private final Map<AST.Statement, Symbol> declarations = new IdentityHashMap<>();
     private final List<Diagnostic> diagnostics = new ArrayList<>();
 
     private static final int MAX_DEPTH = 200;
@@ -90,6 +93,8 @@ public final class Analyzer {
             Collections.unmodifiableMap(javaMembers),
             Collections.unmodifiableMap(handlerEvents),
             Collections.unmodifiableMap(eventParams),
+            Collections.unmodifiableMap(functionTypes),
+            Collections.unmodifiableMap(declarations),
             List.copyOf(diagnostics)
         );
     }
@@ -177,6 +182,7 @@ public final class Analyzer {
             error(declaration.line(), "'" + declaration.name() + "' is already declared");
             return null;
         }
+        info.symbol = symbol;
         functions.put(symbol, info);
         return info;
     }
@@ -228,6 +234,9 @@ public final class Analyzer {
         }
 
         info.state = CheckState.DONE;
+        VType.FunctionType functionType = new VType.FunctionType(List.copyOf(info.paramTypes), info.returnType);
+        info.symbol.inferType(functionType);
+        functionTypes.put(declaration, functionType);
     }
 
     private VType inferReturnType(Context context, boolean returnsOnEveryPath, int line) {
@@ -416,6 +425,7 @@ public final class Analyzer {
             error(line, "'" + name + "' is already declared here");
             return;
         }
+        declarations.put(statement, symbol);
         if (initial == null) {
             scope.narrow(symbol, type == null ? VType.Prim.NULL : Types.makeNullable(type));
         } else if (Types.isNullable(type) && !Types.isNullable(initial) && !Types.isError(initial)) {
