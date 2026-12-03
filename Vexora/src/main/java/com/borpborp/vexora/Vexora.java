@@ -5,6 +5,7 @@ import java.util.List;
 
 import org.bukkit.plugin.java.JavaPlugin;
 
+import com.borpborp.vexora.analysis.AnalyzerSelfTest;
 import com.borpborp.vexora.core.Lexer;
 import com.borpborp.vexora.core.Parser;
 import com.borpborp.vexora.core.AST.Script;
@@ -69,6 +70,8 @@ public class Vexora extends JavaPlugin {
                 getLogger().info("  [" + s.line() + "] " + s.getClass().getSimpleName() + ": " + s);
             }
         }
+
+        new AnalyzerSelfTest(getLogger()).run();
     }
 
     @Override
