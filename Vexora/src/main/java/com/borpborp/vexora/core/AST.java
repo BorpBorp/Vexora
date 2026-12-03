@@ -3,7 +3,7 @@ package com.borpborp.vexora.core;
 import java.util.List;
 
 public final class AST {
-    public record Script(String name, List<FunctionDeclaration> functions, List<ScriptEventHandler> handlers) {}
+    public record Script(String name, List<Statement> topLevel, List<FunctionDeclaration> functions, List<ScriptEventHandler> handlers) {}
 
     public record ScriptEventHandler(String eventName, String paramName, List<Statement> body, int line) {}
 

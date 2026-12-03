@@ -10,7 +10,8 @@ public final class Lexer {
     public enum TokenType {
         ON, FUNCTION, LOCAL, IF, THEN, RETURN, TRUE, FALSE, INT, DOUBLE, FLOAT, STRING, BOOLEAN, LPAREN, RPAREN, COMMA, PLUS,
         MINUS, STAR, SLASH, EOF, EOL, END, RBRACE, LBRACE, DOT, ASSIGN, ELSE, INT_LIT, DOUBLE_LIT, FLOAT_LIT, STRING_LIT, IDENT,
-        INTERP_START, INTERP_END, EQUALS, LESS_THAN, GREATER_THAN, OR, AND, NOT, GREATER_THAN_EQUALS, LESS_THAN_EQUALS, NOT_EQUALS
+        INTERP_START, INTERP_END, EQUALS, LESS_THAN, GREATER_THAN, OR, AND, NOT, GREATER_THAN_EQUALS, LESS_THAN_EQUALS, NOT_EQUALS,
+        NULLABLE
     }
 
     public enum LexerState {
@@ -219,6 +220,7 @@ public final class Lexer {
             case '<' -> TokenType.LESS_THAN;
             case '!' -> TokenType.NOT;
             case '~' -> TokenType.NOT;
+            case '?' -> TokenType.NULLABLE;
             default -> throw new IllegalStateException("Unexpected character '" + character + "' at line " + tokenLine);
         };
         tokens.add(new Token(single, String.valueOf(character), tokenLine));
