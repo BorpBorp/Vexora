@@ -1,0 +1,11 @@
+main: com.borpborp.vexora.Vexora
+version: 1.0.0-SNAPSHOT
+name: Vexora
+author: BorpBorp
+api-version: 1.21
+
+dependencies:
+  server:
+    Vault:
+      load: BEFORE
+      required: false

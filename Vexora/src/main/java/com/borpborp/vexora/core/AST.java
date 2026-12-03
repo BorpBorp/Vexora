@@ -1,0 +1,49 @@
+package com.borpborp.vexora.core;
+
+import java.util.List;
+
+public final class AST {
+    public record Script(String name, List<FunctionDeclaration> functions, List<ScriptEventHandler> handlers) {}
+
+    public record ScriptEventHandler(String eventName, String paramName, List<Statement> body, int line) {}
+
+    public sealed interface Statement permits LocalDeclaration, IfStatement, ExpressionStatement, FunctionDeclaration, ReturnStatement, AssignStatement {
+        int line();
+    }
+
+    public sealed interface Assignable permits VariableReference, MemberAccess {
+        int line();
+    }
+
+    public record FunctionParameter(String typeName, String name) {}
+
+    public record LocalDeclaration(String typeName, String name, Expression initializer, int line) implements Statement {}
+
+    public record FunctionDeclaration(String name, List<FunctionParameter> parameters, List<Statement> functionBody, int line) implements Statement {}
+
+    public record IfStatement(Expression condition, List<Statement> thenBody, List<Statement> elseBody, int line) implements Statement {}
+
+    public record ExpressionStatement(Expression expression, int line) implements Statement {}
+
+    public record AssignStatement(Assignable target, Expression value, int line) implements Statement {}
+
+    public record ReturnStatement(Expression value, int line) implements Statement {}
+
+    public sealed interface Expression permits Literal, VariableReference, Unary, Binary, MemberAccess, Call, InterpolatedString {
+        int line();
+    }
+
+    public record Literal(Lexer.Token token, int line) implements Expression {}
+
+    public record VariableReference(String name, int line) implements Expression, Assignable {}
+
+    public record Binary(Expression left, Lexer.TokenType operator, Expression right, int line) implements Expression {}
+
+    public record Unary(Lexer.TokenType operator, Expression operand, int line) implements Expression {}
+
+    public record MemberAccess(Expression target, String memberName, int line) implements Expression, Assignable {}
+
+    public record Call(Expression callee, List<Expression> arguments, int line) implements Expression {}
+
+    public record InterpolatedString(List<Expression> parts, int line) implements Expression {}
+}
