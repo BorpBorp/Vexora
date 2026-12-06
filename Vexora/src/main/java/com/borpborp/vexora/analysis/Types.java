@@ -111,7 +111,8 @@ public final class Types {
             case VType.Nullable nullable -> describe(nullable.inner()) + "?";
             case VType.JavaType java -> java.cls().getSimpleName();
             case VType.FunctionType function -> "function(" + function.params().stream().map(Types::describe).collect(Collectors.joining(", ")) + ")";
-            case VType.Error error -> "<error>";
+            case VType.Error.INSTANCE -> "<error>";
+            default -> throw new IllegalStateException("Unhandled VType: " + type);
         };
     }
 }

@@ -9,3 +9,8 @@ dependencies:
     Vault:
       load: BEFORE
       required: false
+
+permissions:
+  vexora.admin:
+    description: Allows use of /vexora
+    default: op

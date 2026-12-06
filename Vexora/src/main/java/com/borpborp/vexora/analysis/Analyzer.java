@@ -348,7 +348,12 @@ public final class Analyzer {
         if (byType.isEmpty()) {
             error(handler.line(), event + " has no " + typeName + " to give '" + name + "'");
         } else {
-            String options = String.join(", ", byType.stream().map(Method::getName).toList());
+            String options = String.join(
+                ", ",
+                byType.stream()
+                    .map((Method m) -> m.getName())
+                    .toList()
+            );
             error(handler.line(), event + " has more than one " + typeName + " (" + options + "); name the parameter after the one you want");
         }
         return null;
