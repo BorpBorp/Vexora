@@ -53,22 +53,26 @@ public class Parser {
         Token on = advance();
         Token event = expect(TokenType.IDENT, "Expected event name after 'on'");
 
-        String paramName = null;
-        String paramType = null;
+        List<HandlerParameter> params = new ArrayList<>();
         if (match(TokenType.LPAREN)) {
-            if (check(TokenType.IDENT)) {
-                paramName = advance().lexeme();
-                if (match(TokenType.COLON)) {
-                    paramType = expect(TokenType.IDENT, "Expected a type name after ':'").lexeme();
-                }
+            if (!check(TokenType.RPAREN)) {
+                do {
+                    Token paramName = expect(TokenType.IDENT, "Expected parameter name");
+                    TypeRef type = null;
+                    if (match(TokenType.COLON)) {
+                        Token typeName = expect(TokenType.IDENT, "Expected a type after ':'");
+                        type = new TypeRef(typeName.lexeme(), false);
+                    }
+                    params.add(new HandlerParameter(type, paramName.lexeme()));
+                } while (match(TokenType.COMMA));
             }
-            expect(TokenType.RPAREN, "Expected ')' after event parameter");
+            expect(TokenType.RPAREN, "Expected ')' after event parameters");
         }
 
         List<Statement> body = parseBody("event");
-        return new ScriptEventHandler(event.lexeme(), paramName, paramType, body, on.line());
+        return new ScriptEventHandler(event.lexeme(), params, body, on.line());
     }
-
+    
     private FunctionDeclaration parseFunction() {
         Token fn = advance();
         Token name = expect(TokenType.IDENT, "Expected function name");

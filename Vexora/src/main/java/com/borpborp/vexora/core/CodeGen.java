@@ -15,10 +15,12 @@ import com.borpborp.vexora.core.Lexer.TokenType;
 
 import static org.objectweb.asm.Opcodes.*;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -139,16 +141,19 @@ public class CodeGen {
             slots.clear();
             nextSlot = 1;
 
-            if (h.paramName() != null) {
-                Method getter = analyzed.eventParams().get(h);
+            List<Method> getters = analyzed.eventParams().get(h);
+            for (int p = 0; p < h.parameters().size(); p++) {
+                String paramName = h.parameters().get(p).name();
+                Method getter = getters.get(p);
+
                 if (getter == null) {
-                    slots.put(h.paramName(), 0);
+                    slots.put(paramName, 0);
                 } else {
                     hm.visitVarInsn(ALOAD, 0);
                     invokeJava(getter, hm);
                     VType paramType = Types.fromJava(getter.getReturnType());
                     hm.visitVarInsn(ISTORE + offset(paramType), nextSlot);
-                    slots.put(h.paramName(), nextSlot);
+                    slots.put(paramName, nextSlot);
                     nextSlot += (paramType == VType.Prim.LONG || paramType == VType.Prim.DOUBLE) ? 2 : 1;
                 }
             }
@@ -211,6 +216,20 @@ public class CodeGen {
                 emitExpression(a.value(), mv);
                 convert(analyzed.types().get(a.value()), varType, mv);
                 mv.visitVarInsn(ISTORE + offset(varType), slots.get(target.name()));
+            } else if (a.target() instanceof MemberAccess member) {
+                Method setter = analyzed.javaMembers().get(member);
+
+                emitExpression(member.target(), mv);
+                emitExpression(a.value(), mv);
+                convert(analyzed.types().get(a.value()), Types.fromJava(setter.getParameterTypes()[0]), mv);
+                invokeJava(setter, mv);
+
+                VType result = Types.fromJava(setter.getReturnType());
+                switch (result) {
+                    case VType.Prim.VOID -> {}
+                    case VType.Prim.LONG, VType.Prim.DOUBLE -> mv.visitInsn(POP2);
+                    default -> mv.visitInsn(POP);
+                }
             } else {
                 throw new UnsupportedOperationException("assignment to " + a.target().getClass().getSimpleName());
             }
@@ -352,6 +371,11 @@ public class CodeGen {
 
             mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "toString", "()Ljava/lang/String;", false);
         } else if (e instanceof MemberAccess ma) {
+            Field f = analyzed.javaFields().get(ma);
+            if (f != null) {
+                mv.visitFieldInsn(GETSTATIC, Type.getInternalName(f.getDeclaringClass()), f.getName(), Type.getDescriptor(f.getType()));
+                return;
+            }
             emitExpression(ma.target(), mv);
             invokeJava(analyzed.javaMembers().get(ma), mv);
         } else
@@ -362,6 +386,9 @@ public class CodeGen {
         VType leftType = analyzed.types().get(b.left());
         VType rightType = analyzed.types().get(b.right());
         VType operandType = Types.widerNumeric(leftType, rightType);
+
+        if (leftType == VType.Prim.STRING || rightType == VType.Prim.STRING)
+            throw new UnsupportedOperationException("string comparison");
 
         emitExpression(b.left(), mv);
         convert(leftType, operandType, mv);
@@ -382,6 +409,8 @@ public class CodeGen {
                 default -> throw new UnsupportedOperationException("operator " + b.operator());
             };
             mv.visitJumpInsn(opCode, trueLabel);
+        } else if (!Types.isNumeric(operandType)) {
+            mv.visitJumpInsn(b.operator() == TokenType.EQUALS ? IF_ACMPEQ : IF_ACMPNE, trueLabel);
         } else {
             if (operandType == VType.Prim.LONG) {
                 mv.visitInsn(LCMP);

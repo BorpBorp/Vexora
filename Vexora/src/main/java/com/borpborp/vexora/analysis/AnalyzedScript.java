@@ -1,5 +1,6 @@
 package com.borpborp.vexora.analysis;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
@@ -11,8 +12,9 @@ public record AnalyzedScript(
     Map<AST.Expression, VType> types,
     Map<AST.Expression, Symbol> resolved,
     Map<AST.Expression, Method> javaMembers,
+    Map<AST.Expression, Field> javaFields,
     Map<AST.ScriptEventHandler, Class<?>> events,
-    Map<AST.ScriptEventHandler, Method> eventParams,
+    Map<AST.ScriptEventHandler, List<Method>> eventParams,
     Map<AST.FunctionDeclaration, VType.FunctionType> functionTypes,
     Map<AST.Statement, Symbol> declarations,
     List<Diagnostic> diagnostics

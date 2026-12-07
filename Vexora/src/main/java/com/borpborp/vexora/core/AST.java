@@ -5,7 +5,7 @@ import java.util.List;
 public final class AST {
     public record Script(String name, List<Statement> topLevel, List<FunctionDeclaration> functions, List<ScriptEventHandler> handlers) {}
 
-    public record ScriptEventHandler(String eventName, String paramName, String paramType, List<Statement> body, int line) {}
+    public record ScriptEventHandler(String eventName, List<HandlerParameter> parameters, List<Statement> body, int line) {}
 
     public sealed interface Statement permits LocalDeclaration, IfStatement, ExpressionStatement, FunctionDeclaration, ReturnStatement, AssignStatement {
         int line();
@@ -18,6 +18,8 @@ public final class AST {
     public record TypeRef(String name, boolean nullable) {}
 
     public record FunctionParameter(TypeRef typeName, String name) {}
+    
+    public record HandlerParameter(TypeRef typeName, String name) {}
 
     public record LocalDeclaration(TypeRef typeName, String name, Expression initializer, int line) implements Statement {}
 

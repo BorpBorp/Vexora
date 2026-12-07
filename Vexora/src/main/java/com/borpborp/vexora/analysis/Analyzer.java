@@ -1,6 +1,8 @@
 package com.borpborp.vexora.analysis;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -11,9 +13,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.bukkit.Material;
 import org.bukkit.Server;
 
 import com.borpborp.vexora.core.AST;
+import com.borpborp.vexora.core.AST.HandlerParameter;
 import com.borpborp.vexora.core.Lexer.TokenType;
 
 public final class Analyzer {
@@ -51,10 +55,11 @@ public final class Analyzer {
     private final Map<AST.Expression, Symbol> resolved = new IdentityHashMap<>();
     private final Map<AST.Expression, Method> javaMembers = new IdentityHashMap<>();
     private final Map<AST.ScriptEventHandler, Class<?>> handlerEvents = new IdentityHashMap<>();
-    private final Map<AST.ScriptEventHandler, Method> eventParams = new IdentityHashMap<>();
+    private final Map<AST.ScriptEventHandler, List<Method>> eventParams = new IdentityHashMap<>();
     private final Map<AST.FunctionDeclaration, VType.FunctionType> functionTypes = new IdentityHashMap<>();
     private final Map<AST.Statement, Symbol> declarations = new IdentityHashMap<>();
     private final List<Diagnostic> diagnostics = new ArrayList<>();
+    private final Map<AST.Expression, Field> javaFields = new IdentityHashMap<>();
 
     private static final int MAX_DEPTH = 200;
     private static final int MAX_INFERENCE_CHAIN = 32;
@@ -91,6 +96,7 @@ public final class Analyzer {
             Collections.unmodifiableMap(types),
             Collections.unmodifiableMap(resolved),
             Collections.unmodifiableMap(javaMembers),
+            Collections.unmodifiableMap(javaFields),
             Collections.unmodifiableMap(handlerEvents),
             Collections.unmodifiableMap(eventParams),
             Collections.unmodifiableMap(functionTypes),
@@ -152,7 +158,8 @@ public final class Analyzer {
     }
 
     private void declareGlobals(Scope global) {
-        global.declare(new Symbol("server", new VType.JavaType(Server.class), Symbol.Kind.GLOBAL, 0));
+        global.declare(new Symbol("Server", new VType.JavaType(Server.class), Symbol.Kind.GLOBAL, 0));
+        global.declare(new Symbol("Material", new VType.JavaType(Material.class), Symbol.Kind.GLOBAL, 0));
     }
 
     private List<FunctionInfo> declareFunctions(List<AST.FunctionDeclaration> declarations, Scope global) {
@@ -309,28 +316,33 @@ public final class Analyzer {
             error(handler.line(), "Unknown event '" + handler.eventName() + "'");
         }
 
-        if (handler.paramName() != null) {
+        List<Method> getters = new ArrayList<>();
+        for (HandlerParameter param : handler.parameters()) {
+            String typeName = param.typeName() == null ? null : param.typeName().name();
             VType paramType = eventType;
+            Method property = null;
             if (eventClass.isPresent()) {
-                Method property = bindEventParam(handler, eventClass.get());
+                property = bindEventParam(handler, param.name(), typeName, eventClass.get());
                 if (property != null) {
-                    eventParams.put(handler, property);
                     paramType = Types.fromJava(property.getReturnType());
-                } else if (handler.paramType() != null && !JavaInterop.isOfType(eventClass.get(), handler.paramType())) {
+                } else if (typeName != null && !JavaInterop.isOfType(eventClass.get(), typeName)) {
                     paramType = VType.Error.INSTANCE;
                 }
             }
-            scope.declare(new Symbol(handler.paramName(), paramType, Symbol.Kind.EVENT_PARAM, handler.line()));
+            getters.add(property);
+            if (!scope.declare(new Symbol(param.name(), paramType, Symbol.Kind.EVENT_PARAM, handler.line()))) {
+                error(handler.line(), "Parameter '" + param.name() + "' is declared twice");
+            }
         }
+        eventParams.put(handler, getters);
 
         contexts.push(new Context(ContextKind.HANDLER, handler.eventName(), VType.Prim.VOID, new ArrayList<>()));
         checkBlock(handler.body(), scope);
         contexts.pop();
     }
 
-    private Method bindEventParam(AST.ScriptEventHandler handler, Class<?> eventClass) {
-        String name = handler.paramName();
-        String typeName = handler.paramType();
+
+    private Method bindEventParam(AST.ScriptEventHandler handler, String name, String typeName, Class<?> eventClass) {
         String event = eventClass.getSimpleName();
         Method byName = interop.findGetter(eventClass, name).method();
 
@@ -710,6 +722,21 @@ public final class Analyzer {
     }
 
     private VType checkMemberAccess(AST.MemberAccess expression, Scope scope) {
+        if (expression.target() instanceof AST.VariableReference ref) {
+            Symbol sym = scope.lookup(ref.name());
+            if (sym != null && sym.kind() == Symbol.Kind.GLOBAL && Types.isEnum(sym.type())) {
+                Class<?> cls = ((VType.JavaType) sym.type()).cls();
+                try {
+                    Field field = cls.getField(expression.memberName());
+                    if (!Modifier.isStatic(field.getModifiers())) throw new NoSuchFieldException();
+                    javaFields.put(expression, field);
+                    return Types.fromJava(field.getType());
+                } catch (NoSuchFieldException e) {
+                    error(expression.line(), cls.getSimpleName() + " has no constant '" + expression.memberName() + "'");
+                    return VType.Error.INSTANCE;
+                }
+            }
+        }
         VType owner = checkExpression(expression.target(), scope);
         Class<?> ownerClass = javaOwner(owner, expression.line(), expression.memberName());
         if (ownerClass == null) return VType.Error.INSTANCE;
