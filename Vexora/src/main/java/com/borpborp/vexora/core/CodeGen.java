@@ -15,6 +15,7 @@ import com.borpborp.vexora.core.Lexer.TokenType;
 
 import static org.objectweb.asm.Opcodes.*;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
@@ -338,6 +339,27 @@ public class CodeGen {
             ;
         } else if (e instanceof Call c) {
             if (c.callee() instanceof VariableReference ref) {
+                Constructor<?> ctor = analyzed.javaConstructors().get(c);
+                if (ctor != null) {
+                    String owner = Type.getInternalName(ctor.getDeclaringClass());
+                    mv.visitTypeInsn(NEW, owner);
+                    mv.visitInsn(DUP);
+                    for (int i = 0; i < c.arguments().size(); i++) {
+                        Expression arg = c.arguments().get(i);
+                        emitExpression(arg, mv);
+                        convert(analyzed.types().get(arg), Types.fromJava(ctor.getParameterTypes()[i]), mv);
+                    }
+                    mv.visitMethodInsn(INVOKESPECIAL, owner, "<init>", Type.getConstructorDescriptor(ctor), false);
+                    return;
+                }
+                
+                if (functionSignatures.get(ref.name()) == null) {
+                    Expression arg = c.arguments().get(0);
+                    emitExpression(arg, mv);
+                    narrow(analyzed.types().get(arg), analyzed.types().get(c), mv);
+                    return;
+                }
+
                 FunctionType sig = functionSignatures.get(ref.name());
 
                 for (int i = 0; i < c.arguments().size(); i++) {
@@ -537,5 +559,21 @@ public class CodeGen {
             default -> {
             }
         }
+    }
+
+    private void narrow(VType from, VType to, MethodVisitor mv) {
+        if (from == to) return;
+        if (from == VType.Prim.INT && to == VType.Prim.LONG) mv.visitInsn(I2L);
+        if (from == VType.Prim.INT && to == VType.Prim.FLOAT) mv.visitInsn(I2F);
+        if (from == VType.Prim.INT && to == VType.Prim.DOUBLE) mv.visitInsn(I2D);
+        if (from == VType.Prim.LONG && to == VType.Prim.INT) mv.visitInsn(L2I);
+        if (from == VType.Prim.LONG && to == VType.Prim.FLOAT) mv.visitInsn(L2F);
+        if (from == VType.Prim.LONG && to == VType.Prim.DOUBLE) mv.visitInsn(L2D);
+        if (from == VType.Prim.FLOAT && to == VType.Prim.INT) mv.visitInsn(F2I);
+        if (from == VType.Prim.FLOAT && to == VType.Prim.LONG) mv.visitInsn(F2L);
+        if (from == VType.Prim.FLOAT && to == VType.Prim.DOUBLE) mv.visitInsn(F2D);
+        if (from == VType.Prim.DOUBLE && to == VType.Prim.INT) mv.visitInsn(D2I);
+        if (from == VType.Prim.DOUBLE && to == VType.Prim.LONG) mv.visitInsn(D2L);
+        if (from == VType.Prim.DOUBLE && to == VType.Prim.FLOAT) mv.visitInsn(D2F);
     }
 }

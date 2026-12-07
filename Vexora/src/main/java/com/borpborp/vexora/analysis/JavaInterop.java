@@ -1,5 +1,6 @@
 package com.borpborp.vexora.analysis;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -72,6 +73,37 @@ public final class JavaInterop {
         Resolution resolution = pick(owner, "set" + capitalize(property), List.of(valueType));
         if (resolution.method() != null) return resolution;
         return Resolution.failed(owner.getSimpleName() + " has no settable property '" + property + "' that accepts " + Types.describe(valueType));
+    }
+
+
+    public record ConstructorResolution(Constructor<?> constructor, String error) {}
+
+    public ConstructorResolution findConstructor(Class<?> owner, List<VType> argTypes) {
+        int bestCost = Integer.MAX_VALUE;
+        List<Constructor<?>> best = new ArrayList<>();
+
+        for (Constructor<?> c : owner.getConstructors()) {
+            if (c.getParameterCount() != argTypes.size()) continue;
+            int cost = callCost(c.getParameterTypes(), argTypes);
+            if (cost < 0) continue;
+            if (cost < bestCost) {
+                bestCost = cost;
+                best.clear();
+            }
+            if (cost == bestCost) best.add(c);
+        }
+
+        if (best.isEmpty()) {
+            String args = argTypes.stream().map(Types::describe).collect(Collectors.joining(", "));
+            return new ConstructorResolution(null, owner.getSimpleName() + " has no constructor that takes (" + args + ")");
+        }
+        if (best.size() > 1) {
+            List<Constructor<?>> current = best.stream().filter(c -> !c.isAnnotationPresent(Deprecated.class)).toList();
+            if (current.size() == 1) return new ConstructorResolution(current.getFirst(), null);
+            return new ConstructorResolution(null, "Call to '" + owner.getSimpleName() + "' is ambiguous between " + best.size() + " constructors");
+        }
+
+        return new ConstructorResolution(best.getFirst(), null);
     }
 
     public Resolution findMethod(Class<?> owner, String name, List<VType> argTypes) {

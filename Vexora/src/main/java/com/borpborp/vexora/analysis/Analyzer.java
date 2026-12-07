@@ -1,5 +1,6 @@
 package com.borpborp.vexora.analysis;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -60,6 +61,13 @@ public final class Analyzer {
     private final Map<AST.Statement, Symbol> declarations = new IdentityHashMap<>();
     private final List<Diagnostic> diagnostics = new ArrayList<>();
     private final Map<AST.Expression, Field> javaFields = new IdentityHashMap<>();
+    private final Map<AST.Expression, Constructor<?>> javaConstructors = new IdentityHashMap<>();
+
+    private static final Map<String, Class<?>> CONSTRUCTIBLE = Map.of(
+        "Vector", org.bukkit.util.Vector.class,
+        "Location", org.bukkit.Location.class,
+        "ItemStack", org.bukkit.inventory.ItemStack.class
+    );
 
     private static final int MAX_DEPTH = 200;
     private static final int MAX_INFERENCE_CHAIN = 32;
@@ -97,6 +105,7 @@ public final class Analyzer {
             Collections.unmodifiableMap(resolved),
             Collections.unmodifiableMap(javaMembers),
             Collections.unmodifiableMap(javaFields),
+            Collections.unmodifiableMap(javaConstructors),
             Collections.unmodifiableMap(handlerEvents),
             Collections.unmodifiableMap(eventParams),
             Collections.unmodifiableMap(functionTypes),
@@ -750,6 +759,24 @@ public final class Analyzer {
         return Types.fromJava(getter.method().getReturnType());
     }
 
+    private VType checkConversion(String name, List<VType> args, int line) {
+        VType target = switch (name) {
+            case "toInt" -> VType.Prim.INT;
+            case "toLong" -> VType.Prim.LONG;
+            case "toFloat" -> VType.Prim.FLOAT;
+            case "toDouble" -> VType.Prim.DOUBLE;
+            default -> null;
+        };
+        if (target == null) return null;
+        if (args == null) return VType.Error.INSTANCE;
+        if (args.size() != 1) {
+            error(line, "'" + name + "' takes 1 argument but got " + args.size());
+            return VType.Error.INSTANCE;
+        }
+        if (!requireNumeric(args.get(0), line, "'" + name + "'")) return VType.Error.INSTANCE;
+        return target;
+    }
+
     private VType checkCall(AST.Call expression, Scope scope) {
         int line = expression.line();
 
@@ -773,6 +800,21 @@ public final class Analyzer {
             List<VType> args = checkArguments(expression.arguments(), scope);
             Symbol symbol = scope.lookup(reference.name());
             if (symbol == null) {
+                VType conversion = checkConversion(reference.name(), args, line);
+                if (conversion != null) return conversion;
+
+                Class<?> constructible = CONSTRUCTIBLE.get(reference.name());
+                if (constructible != null) {
+                    if (args == null) return VType.Error.INSTANCE;
+                    JavaInterop.ConstructorResolution made = interop.findConstructor(constructible, args);
+                    if (made.error() != null) {
+                        error(line, made.error());
+                        return VType.Error.INSTANCE;
+                    }
+                    javaConstructors.put(expression, made.constructor());
+                    return new VType.JavaType(constructible);
+                }
+
                 error(line, "Unknown function '" + reference.name() + "'");
                 return VType.Error.INSTANCE;
             }

@@ -6,7 +6,9 @@ import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.bukkit.Bukkit;
 import org.bukkit.event.Event;
@@ -27,6 +29,7 @@ public class ScriptManager {
     File scriptFolder;
     Plugin plugin;
     String fileName;
+    private Map<String, Listener> loaded = new HashMap<>();
 
     public ScriptManager(JavaPlugin plugin, File scriptFolder) {
         this.plugin = plugin;
@@ -34,7 +37,7 @@ public class ScriptManager {
     }
 
     public void loadScript(String scriptName) throws IOException {
-        fileName = scriptName; // Temporary until I make a Paper command
+        fileName = scriptName;
         Path path = Paths.get(scriptFolder.getPath() + "/" + scriptName);
         String scriptContents = Files.readString(path);
         Script parsedScript = null;
