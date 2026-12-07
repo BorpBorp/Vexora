@@ -84,7 +84,7 @@ public final class JavaInterop {
 
         for (Constructor<?> c : owner.getConstructors()) {
             if (c.getParameterCount() != argTypes.size()) continue;
-            int cost = callCost(c.getParameterTypes(), argTypes);
+            int cost = callCost(c.getParameterTypes(), argTypes, false); // TODO: varargs constructors
             if (cost < 0) continue;
             if (cost < bestCost) {
                 bestCost = cost;
@@ -118,8 +118,19 @@ public final class JavaInterop {
         List<Method> best = new ArrayList<>();
 
         for (Method method : methods(owner)) {
-            if (!method.getName().equals(name) || method.getParameterCount() != argTypes.size()) continue;
-            int cost = callCost(method.getParameterTypes(), argTypes);
+            if (!method.getName().equals(name)) continue;
+            Class<?>[] params = method.getParameterTypes();
+
+            boolean varArgs = method.isVarArgs();
+            int fixed = varArgs ? params.length - 1 : params.length;
+
+            if (varArgs) {
+                if (argTypes.size() < fixed) continue;
+            } else {
+                if (params.length != argTypes.size()) continue;
+            }
+
+            int cost = callCost(method.getParameterTypes(), argTypes, varArgs);
             if (cost < 0) continue;
             if (cost < bestCost) {
                 bestCost = cost;
@@ -129,19 +140,33 @@ public final class JavaInterop {
         }
 
         if (best.size() > 1) {
-            List<Method> current = best.stream().filter(m -> !m.isAnnotationPresent(Deprecated.class)).toList();
+            List<Method> nonVarArgs = best.stream().filter(m -> !m.isVarArgs()).toList();
+            if (nonVarArgs.size() == 1) return Resolution.found(nonVarArgs.getFirst());
+
+            List<Method> current = nonVarArgs.stream().filter(m -> !m.isAnnotationPresent(Deprecated.class)).toList();
             if (current.size() == 1) return Resolution.found(current.getFirst());
             return Resolution.failed("Call to '" + name + "' on " + owner.getSimpleName() + " is ambiguous between " + best.size() + " overloads");
         }
         return best.isEmpty() ? new Resolution(null, null) : Resolution.found(best.getFirst());
     }
 
-    private static int callCost(Class<?>[] params, List<VType> args) {
+    private static int callCost(Class<?>[] params, List<VType> args, boolean varArgs) {
         int total = 0;
-        for (int i = 0; i < params.length; i++) {
+        int fixed = varArgs ? params.length - 1 : params.length;
+
+
+        for (int i = 0; i < fixed; i++) {
             int cost = conversionCost(params[i], args.get(i));
             if (cost < 0) return -1;
             total += cost;
+        }
+        if (varArgs) {
+            Class<?> component = params[fixed].getComponentType();
+            for (int i = fixed; i < args.size(); i++) {
+                int cost = conversionCost(component, args.get(i));
+                if (cost < 0) return - 1;
+                total += cost;
+            }
         }
         return total;
     }

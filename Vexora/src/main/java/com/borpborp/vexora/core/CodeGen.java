@@ -371,10 +371,29 @@ public class CodeGen {
             } else if (c.callee() instanceof MemberAccess member) {
                 emitExpression(member.target(), mv);
                 Method m = analyzed.javaMembers().get(c);
+
+                boolean isVarArgs = m.isVarArgs();
+                int fixedParams = m.getParameterCount() - 1;
+
                 for (int i = 0; i < c.arguments().size(); i++) {
                     Expression arg = c.arguments().get(i);
-                    emitExpression(arg, mv);
-                    convert(analyzed.types().get(arg), Types.fromJava(m.getParameterTypes()[i]), mv);
+
+                    if (isVarArgs && i >= fixedParams) {
+                        Class<?> arrayType = m.getParameterTypes()[fixedParams];
+                        Class<?> componentType = arrayType.getComponentType();
+                        String componentInternal = Type.getInternalName(componentType);
+
+                        mv.visitInsn(ICONST_1);
+                        mv.visitTypeInsn(ANEWARRAY, componentInternal);
+                        mv.visitInsn(DUP);
+                        mv.visitInsn(ICONST_0);
+                        emitExpression(arg, mv);
+                        convert(analyzed.types().get(arg), Types.fromJava(componentType), mv);
+                        mv.visitInsn(AASTORE);
+                    } else {
+                        emitExpression(arg, mv);
+                        convert(analyzed.types().get(arg), Types.fromJava(m.getParameterTypes()[i]), mv);
+                    }
                 }
                 invokeJava(m, mv);
             } else {
