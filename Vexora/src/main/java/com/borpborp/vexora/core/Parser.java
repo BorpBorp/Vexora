@@ -115,6 +115,7 @@ public class Parser {
         if (check(TokenType.IF)) return parseIf();
         if (check(TokenType.RETURN)) return parseReturn();
         if (check(TokenType.FUNCTION)) return parseFunction();
+        if (check(TokenType.DELAY)) return parseDelay();
 
         int line = peek().line();
         Expression expr = parseExpression();
@@ -127,6 +128,17 @@ public class Parser {
         }
 
         return new ExpressionStatement(expr, line);
+    }
+
+    private Statement parseDelay() {
+        Token delay = advance();
+        int line = delay.line();
+        expect(TokenType.LPAREN, "Expected '(' to open delay");
+        Expression exp = parseExpression();
+        expect(TokenType.RPAREN, "Expected ')' to close delay");
+        List<Statement> body = parseBody("delay");
+
+        return new DelayStatement(exp, body, line);
     }
 
     private Statement parseLocal() {

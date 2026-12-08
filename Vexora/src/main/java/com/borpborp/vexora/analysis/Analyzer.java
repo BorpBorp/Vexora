@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -22,13 +23,15 @@ import com.borpborp.vexora.core.AST.HandlerParameter;
 import com.borpborp.vexora.core.Lexer.TokenType;
 
 public final class Analyzer {
-    private enum ContextKind { TOP_LEVEL, FUNCTION, HANDLER }
+    private enum ContextKind { TOP_LEVEL, FUNCTION, HANDLER, DELAY }
 
     private enum CheckState { UNCHECKED, CHECKING, DONE }
 
     private record ReturnSite(VType type, int line) {}
 
     private record Context(ContextKind kind, String name, VType declaredReturn, List<ReturnSite> returns) {}
+
+    private record DelayFrame(Scope bodyScope, Set<Symbol> captures) {}
 
     private record NullChecks(List<Symbol> whenTrue, List<Symbol> whenFalse) {
         static final NullChecks NONE = new NullChecks(List.of(), List.of());
@@ -62,6 +65,7 @@ public final class Analyzer {
     private final List<Diagnostic> diagnostics = new ArrayList<>();
     private final Map<AST.Expression, Field> javaFields = new IdentityHashMap<>();
     private final Map<AST.Expression, Constructor<?>> javaConstructors = new IdentityHashMap<>();
+    private final Map<AST.DelayStatement, List<Symbol>> delayCaptures = new IdentityHashMap<>();
 
     private static final Map<String, Class<?>> CONSTRUCTIBLE = Map.of(
         "Vector", org.bukkit.util.Vector.class,
@@ -74,6 +78,7 @@ public final class Analyzer {
 
     private final Map<Symbol, FunctionInfo> functions = new IdentityHashMap<>();
     private final Deque<Context> contexts = new ArrayDeque<>();
+    private final Deque<DelayFrame> delayFrames = new ArrayDeque<>();
 
     private boolean used;
     private Scope scriptScope;
@@ -95,6 +100,7 @@ public final class Analyzer {
             analyzeScript(script);
         } catch (StackOverflowError e) {
             contexts.clear();
+            delayFrames.clear();
             error(0, "This script is nested too deeply to check; split it into smaller functions");
         }
 
@@ -110,7 +116,8 @@ public final class Analyzer {
             Collections.unmodifiableMap(eventParams),
             Collections.unmodifiableMap(functionTypes),
             Collections.unmodifiableMap(declarations),
-            List.copyOf(diagnostics)
+            List.copyOf(diagnostics),
+            Collections.unmodifiableMap(delayCaptures)
         );
     }
 
@@ -159,6 +166,9 @@ public final class Analyzer {
                         pending.push(new PendingBlock(branch.elseBody(), block.inBody()));
                     }
                     case AST.FunctionDeclaration nested -> pending.push(new PendingBlock(nested.functionBody(), true));
+                    case AST.DelayStatement delay -> {
+                        pending.push(new PendingBlock(delay.body(), true));
+                    }
                     default -> {}
                 }
             }
@@ -396,6 +406,7 @@ public final class Analyzer {
                 case AST.ReturnStatement s -> checkReturn(s, scope);
                 case AST.ExpressionStatement s -> checkExpression(s.expression(), scope);
                 case AST.FunctionDeclaration s -> checkNestedFunction(s, scope);
+                case AST.DelayStatement s -> checkDelay(s, scope);
             }
         } finally {
             depth--;
@@ -489,6 +500,11 @@ public final class Analyzer {
                     default -> {}
                 }
 
+                if (!delayFrames.isEmpty() && isCapturable(symbol) && delayFrames.peek().bodyScope().parent().canSee(symbol)) {
+                    error(line, "Can't change '" + symbol.name() + "' inside a delay; it's a copy of the value. Use a top-level variable instead");
+                    return;
+                }
+
                 if (symbol.type() == null) {
                     if (value == VType.Prim.NULL) {
                         error(line, "Can't tell the type of '" + symbol.name() + "' from null; give it a type like 'local " + symbol.name() + ": string?'");
@@ -569,6 +585,10 @@ public final class Analyzer {
             if (statement.value() != null) error(line, "Event handlers can't return a value");
             return;
         }
+        if (context.kind() == ContextKind.DELAY) {
+            if (statement.value() != null) error(line, "A delay block can't return a value");
+            return;
+        }
 
         VType declared = context.declaredReturn();
         if (declared == null) {
@@ -580,6 +600,24 @@ public final class Analyzer {
         } else if (requireValue(value, line) && !Types.isAssignable(declared, value)) {
             error(line, "Function '" + context.name() + "' returns " + Types.describe(declared) + ", not " + Types.describe(value));
         }
+    }
+
+    private void checkDelay(AST.DelayStatement statement, Scope scope) {
+        VType duration = checkExpression(statement.duration(), scope);
+
+        if (requireNumeric(duration, statement.line(), "The delay time") && duration != VType.Prim.INT && duration != VType.Prim.LONG) {
+            error(statement.line(), "The delay time must be a whole number of milliseconds, not " + Types.describe(duration));
+        }
+
+        Scope bodyScope = new Scope(scope, true);
+        DelayFrame frame = new DelayFrame(bodyScope, new LinkedHashSet<>());
+        contexts.push(new Context(ContextKind.DELAY, null, VType.Prim.VOID, new ArrayList<>()));
+        delayFrames.push(frame);
+        checkBlock(statement.body(), bodyScope);
+        delayFrames.pop();
+        contexts.pop();
+
+        delayCaptures.put(statement, List.copyOf(frame.captures()));
     }
 
     private VType checkExpression(AST.Expression expression, Scope scope) {
@@ -634,6 +672,7 @@ public final class Analyzer {
             return VType.Error.INSTANCE;
         }
         resolved.put(expression, symbol);
+        noteCapture(symbol);
         if (symbol.kind() == Symbol.Kind.FUNCTION) {
             error(expression.line(), "'" + expression.name() + "' is a function; call it like " + expression.name() + "(...)");
             return VType.Error.INSTANCE;
@@ -1037,5 +1076,23 @@ public final class Analyzer {
 
     private void error(int line, String message) {
         diagnostics.add(new Diagnostic(line, message));
+    }
+
+    private boolean isCapturable(Symbol symbol) {
+        boolean variable = switch(symbol.kind()) {
+            case LOCAL, PARAM, EVENT_PARAM -> true;
+            case FUNCTION, GLOBAL -> false;
+        };
+        return variable && !scriptScope.canSee(symbol);
+    }
+
+    private void noteCapture(Symbol symbol) {
+        if (delayFrames.isEmpty() || !isCapturable(symbol)) return;
+
+        for (DelayFrame frame : delayFrames) {
+            if (frame.bodyScope().parent().canSee(symbol)) {
+                frame.captures().add(symbol);
+            }
+        }
     }
 }

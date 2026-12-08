@@ -7,7 +7,7 @@ public final class AST {
 
     public record ScriptEventHandler(String eventName, List<HandlerParameter> parameters, List<Statement> body, int line) {}
 
-    public sealed interface Statement permits LocalDeclaration, IfStatement, ExpressionStatement, FunctionDeclaration, ReturnStatement, AssignStatement {
+    public sealed interface Statement permits LocalDeclaration, IfStatement, ExpressionStatement, FunctionDeclaration, ReturnStatement, AssignStatement, DelayStatement {
         int line();
     }
 
@@ -32,6 +32,8 @@ public final class AST {
     public record AssignStatement(Assignable target, Expression value, int line) implements Statement {}
 
     public record ReturnStatement(Expression value, int line) implements Statement {}
+
+    public record DelayStatement(Expression duration, List<Statement> body, int line) implements Statement {}
 
     public sealed interface Expression permits Literal, VariableReference, Unary, Binary, MemberAccess, Call, InterpolatedString {
         int line();

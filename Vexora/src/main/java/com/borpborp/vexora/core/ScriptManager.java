@@ -65,6 +65,7 @@ public class ScriptManager {
             byte[] bytes = new CodeGen(analyzedScript, "vexora/scripts/" + safeName).generate();
             Class<?> cls = new ScriptLoader(getClass().getClassLoader()).define("vexora.scripts." + safeName, bytes);
 
+            cls.getField("$plugin").set(null, plugin);
             cls.getMethod("$init").invoke(null);
 
             Listener listener = new Listener() {};

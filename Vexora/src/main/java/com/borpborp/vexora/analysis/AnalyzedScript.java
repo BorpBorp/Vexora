@@ -19,7 +19,8 @@ public record AnalyzedScript(
     Map<AST.ScriptEventHandler, List<Method>> eventParams,
     Map<AST.FunctionDeclaration, VType.FunctionType> functionTypes,
     Map<AST.Statement, Symbol> declarations,
-    List<Diagnostic> diagnostics
+    List<Diagnostic> diagnostics,
+    Map<AST.DelayStatement, List<Symbol>> delayCaptures
 ) {
     public boolean hasErrors() {
         return !diagnostics.isEmpty();

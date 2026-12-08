@@ -106,6 +106,10 @@ public final class AnalyzerSelfTest {
         expectError("compare never null", "local i = 1\nlocal b = i == null\n", "can never be null");
         expectError("reassign server", "server = null\n", "can't be reassigned");
         expectError("int overflow", "local x = 99999999999\n", "doesn't fit in an int");
+        expectClean("delay uses event param", "on playerJoin(player) { delay(1000) { player.sendMessage(\"hi\") } }\n");
+        expectError("delay needs whole number", "delay(1.5) { return }\n", "whole number");
+        expectError("delay can't return value", "delay(10) { return 5 }\n", "can't return a value");
+        expectError("delay can't change captured local", "on playerJoin(p) {\nlocal n = 1\ndelay(10) { n = 2 }\n}\n", "it's a copy");
 
         logger.info("--- edge cases ---");
         expectClean("smallest int", "local x = -2147483648\n");

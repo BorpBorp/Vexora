@@ -1,6 +1,7 @@
 package com.borpborp.vexora.core;
 
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Handle;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Type;
@@ -18,6 +19,7 @@ import static org.objectweb.asm.Opcodes.*;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -32,6 +34,9 @@ public class CodeGen {
     private int nextSlot;
     private final Map<String, FunctionType> functionSignatures = new HashMap<>();
     private final Set<Symbol> fieldSymbols = Collections.newSetFromMap(new IdentityHashMap<>());
+    private record PendingDelay(String methodName, List<Symbol> captured, DelayStatement statement) {}
+    private final List<PendingDelay> pendingDelays = new ArrayList<>();
+    private int delayCounter;
 
     private final String scriptName;
 
@@ -74,6 +79,7 @@ public class CodeGen {
     public byte[] generate() {
         ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
         cw.visit(V21, ACC_PUBLIC | ACC_FINAL, scriptName, null, "java/lang/Object", null);
+        cw.visitField(ACC_PUBLIC | ACC_STATIC, "$plugin", "Lorg/bukkit/plugin/Plugin;", null, null).visitEnd();
 
         for (Statement st : analyzed.script().topLevel()) {
             if (st instanceof LocalDeclaration d) {
@@ -166,6 +172,10 @@ public class CodeGen {
             hm.visitInsn(RETURN);
             hm.visitMaxs(0, 0);
             hm.visitEnd();
+        }
+
+        for (int i = 0; i < pendingDelays.size(); i++) {
+            emitDelayMethod(cw, pendingDelays.get(i));
         }
 
         cw.visitEnd();
@@ -261,8 +271,40 @@ public class CodeGen {
                 case VType.Prim.LONG, VType.Prim.DOUBLE -> mv.visitInsn(POP2);
                 default -> mv.visitInsn(POP);
             }
-        } else
-            throw new UnsupportedOperationException(s.getClass().getSimpleName());
+        } else if (s instanceof DelayStatement d) {
+            List<Symbol> captured = analyzed.delayCaptures().get(d);
+            String name = "$delay" + delayCounter++;
+            pendingDelays.add(new PendingDelay(name, captured, d));
+
+            StringBuilder params = new StringBuilder("(");
+            for (Symbol c : captured) params.append(typeOf(c.type()));
+            params.append(")");
+
+            mv.visitMethodInsn(INVOKESTATIC, "org/bukkit/Bukkit", "getScheduler", "()Lorg/bukkit/scheduler/BukkitScheduler;", false);
+            mv.visitFieldInsn(GETSTATIC, scriptName, "$plugin", "Lorg/bukkit/plugin/Plugin;");
+
+            for (Symbol c : captured) {
+                mv.visitVarInsn(ILOAD + offset(c.type()), slots.get(c.name()));
+            }
+
+            Handle bootstrap = new Handle(H_INVOKESTATIC, "java/lang/invoke/LambdaMetafactory", "metafactory",
+                    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;"
+                    + "Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)"
+                    + "Ljava/lang/invoke/CallSite;", false);
+            mv.visitInvokeDynamicInsn("run", params + "Ljava/lang/Runnable;", bootstrap,
+                    Type.getMethodType("()V"),
+                    new Handle(H_INVOKESTATIC, scriptName, name, params + "V", false),
+                    Type.getMethodType("()V"));
+
+            emitExpression(d.duration(), mv);
+            convert(analyzed.types().get(d.duration()), VType.Prim.LONG, mv);
+            mv.visitLdcInsn(50L);
+            mv.visitInsn(LDIV);
+
+            mv.visitMethodInsn(INVOKEINTERFACE, "org/bukkit/scheduler/BukkitScheduler", "runTaskLater",
+                    "(Lorg/bukkit/plugin/Plugin;Ljava/lang/Runnable;J)Lorg/bukkit/scheduler/BukkitTask;", true);
+            mv.visitInsn(POP);
+        } else throw new UnsupportedOperationException(s.getClass().getSimpleName());
     }
 
     private void emitExpression(Expression e, MethodVisitor mv) {
@@ -594,5 +636,29 @@ public class CodeGen {
         if (from == VType.Prim.DOUBLE && to == VType.Prim.INT) mv.visitInsn(D2I);
         if (from == VType.Prim.DOUBLE && to == VType.Prim.LONG) mv.visitInsn(D2L);
         if (from == VType.Prim.DOUBLE && to == VType.Prim.FLOAT) mv.visitInsn(D2F);
+    }
+
+    private void emitDelayMethod(ClassWriter cw, PendingDelay delay) {
+        StringBuilder desc = new StringBuilder("(");
+        for (Symbol c : delay.captured()) desc.append(typeOf(c.type()));
+        desc.append(")V");
+
+        MethodVisitor mv = cw.visitMethod(ACC_PRIVATE | ACC_STATIC | ACC_SYNTHETIC, delay.methodName(), desc.toString(), null, null);
+        mv.visitCode();
+        currentReturn = VType.Prim.VOID;
+        slots.clear();
+        nextSlot = 0;
+        for (Symbol c : delay.captured()) {
+            slots.put(c.name(), nextSlot);
+            nextSlot += (c.type() == VType.Prim.LONG || c.type() == VType.Prim.DOUBLE) ? 2 : 1;
+        }
+
+        for (Statement st : delay.statement().body()) {
+            emitStatement(st, mv);
+        }
+
+        mv.visitInsn(RETURN);
+        mv.visitMaxs(0, 0);
+        mv.visitEnd();
     }
 }
