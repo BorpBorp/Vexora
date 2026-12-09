@@ -80,6 +80,7 @@ public class CodeGen {
         ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
         cw.visit(V21, ACC_PUBLIC | ACC_FINAL, scriptName, null, "java/lang/Object", null);
         cw.visitField(ACC_PUBLIC | ACC_STATIC, "$plugin", "Lorg/bukkit/plugin/Plugin;", null, null).visitEnd();
+        cw.visitField(ACC_PUBLIC | ACC_STATIC, "$owner", "Ljava/lang/String;", null, null).visitEnd();
 
         for (Statement st : analyzed.script().topLevel()) {
             if (st instanceof LocalDeclaration d) {
@@ -303,7 +304,8 @@ public class CodeGen {
 
             mv.visitMethodInsn(INVOKEINTERFACE, "org/bukkit/scheduler/BukkitScheduler", "runTaskLater",
                     "(Lorg/bukkit/plugin/Plugin;Ljava/lang/Runnable;J)Lorg/bukkit/scheduler/BukkitTask;", true);
-            mv.visitInsn(POP);
+            mv.visitFieldInsn(GETSTATIC, scriptName, "$owner", "Ljava/lang/String;");
+            mv.visitMethodInsn(INVOKESTATIC, "com/borpborp/vexora/core/ScriptTasks", "track","(Lorg/bukkit/scheduler/BukkitTask;Ljava/lang/String;)V", false);
         } else throw new UnsupportedOperationException(s.getClass().getSimpleName());
     }
 
