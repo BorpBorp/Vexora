@@ -373,7 +373,7 @@ public class CodeGen {
             case VType.Prim.BOOL -> unboxTo("java/lang/Boolean", "booleanValue", "()Z", mv);
             case VType.Prim.STRING -> mv.visitTypeInsn(CHECKCAST, "java/lang/String");
             case VType.JavaType java -> mv.visitTypeInsn(CHECKCAST, Type.getInternalName(java.cls()));
-            case VType.ListType list -> mv.visitTypeInsn(CHECKCAST, "java/util/List");
+            //case VType.ListType list -> mv.visitTypeInsn(CHECKCAST, "java/util/List"); UNUSED
             default -> {}
         }
     }

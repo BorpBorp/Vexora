@@ -4,6 +4,9 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -17,6 +20,7 @@ import java.util.Set;
 
 import org.bukkit.Material;
 import org.bukkit.Server;
+import org.bukkit.persistence.PersistentDataType;
 
 import com.borpborp.vexora.core.AST;
 import com.borpborp.vexora.core.AST.HandlerParameter;
@@ -71,7 +75,8 @@ public final class Analyzer {
     private static final Map<String, Class<?>> CONSTRUCTIBLE = Map.of(
         "Vector", org.bukkit.util.Vector.class,
         "Location", org.bukkit.Location.class,
-        "ItemStack", org.bukkit.inventory.ItemStack.class
+        "ItemStack", org.bukkit.inventory.ItemStack.class,
+        "NamespacedKey", org.bukkit.NamespacedKey.class
     );
 
     private static final int MAX_DEPTH = 200;
@@ -184,6 +189,7 @@ public final class Analyzer {
     private void declareGlobals(Scope global) {
         global.declare(new Symbol("Server", new VType.JavaType(Server.class), Symbol.Kind.GLOBAL, 0));
         global.declare(new Symbol("Material", new VType.JavaType(Material.class), Symbol.Kind.GLOBAL, 0));
+        global.declare(new Symbol("PDT", new VType.JavaType(PersistentDataType.class), Symbol.Kind.GLOBAL, 0));
     }
 
     private List<FunctionInfo> declareFunctions(List<AST.FunctionDeclaration> declarations, Scope global) {
@@ -994,7 +1000,7 @@ public final class Analyzer {
     private VType checkMemberAccess(AST.MemberAccess expression, Scope scope) {
         if (expression.target() instanceof AST.VariableReference ref) {
             Symbol sym = scope.lookup(ref.name());
-            if (sym != null && sym.kind() == Symbol.Kind.GLOBAL && Types.isEnum(sym.type())) {
+            if (sym != null && sym.kind() == Symbol.Kind.GLOBAL && sym.type() instanceof VType.JavaType java && (java.cls().isEnum() || java.cls().isInterface())) {
                 Class<?> cls = ((VType.JavaType) sym.type()).cls();
                 try {
                     Field field = cls.getField(expression.memberName());
@@ -1067,7 +1073,7 @@ public final class Analyzer {
             }
             javaMembers.put(expression, method.method());
             forgetNullChecks(scope, scriptScope);
-            return Types.fromJava(method.method().getReturnType());
+            return inferJavaReturnType(method.method(), args, expression.arguments()); 
         }
 
         if (expression.callee() instanceof AST.VariableReference reference) {
@@ -1465,5 +1471,39 @@ public final class Analyzer {
                 frame.captures().add(symbol);
             }
         }
+    }
+
+    private VType inferJavaReturnType(Method method, List<VType> argTypes, List<AST.Expression> argExpressions) {
+        Type genericReturn = method.getGenericReturnType();
+        if (!(genericReturn instanceof TypeVariable<?> var)) return Types.fromJava(method.getReturnType());
+
+        int paramIndex = -1;
+        for (int i = 0; i < method.getGenericParameterTypes().length; i++) {
+            if (containsTypeVariable(method.getGenericParameterTypes()[i], var)) {
+                paramIndex = i;
+                break;
+            }
+        }
+        if (paramIndex < 0 || paramIndex >= argExpressions.size()) return Types.fromJava(method.getReturnType());
+
+        Field field = javaFields.get(argExpressions.get(paramIndex));
+        if (field == null) return Types.fromJava(method.getReturnType());
+
+        Type genericType = field.getGenericType();
+        if (genericType instanceof ParameterizedType pt) {
+            Type firstArg = pt.getActualTypeArguments()[0];
+            if (firstArg instanceof Class<?> cls) return Types.fromJava(cls);
+        }
+        return Types.fromJava(method.getReturnType());
+    }
+
+    private static boolean containsTypeVariable(Type type, TypeVariable<?> target) {
+        if (type.equals(target)) return true;
+        if (type instanceof ParameterizedType pt) {
+            for (Type arg : pt.getActualTypeArguments()) {
+                if (containsTypeVariable(arg, target)) return true;
+            }
+        }
+        return false;
     }
 }

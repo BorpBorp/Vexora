@@ -70,6 +70,10 @@ public final class Types {
         return type instanceof VType.JavaType java && java.cls().isEnum();
     }
 
+    public static boolean isInstance(VType type) {
+        return type instanceof VType.JavaType java && java.cls().isInstance(java);
+    }
+
     public static boolean isAssignable(VType target, VType source) {
         if (isError(target) || isError(source)) return true;
         if (target.equals(source)) return true;
