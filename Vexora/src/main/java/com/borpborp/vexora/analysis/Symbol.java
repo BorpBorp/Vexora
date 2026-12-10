@@ -1,7 +1,7 @@
 package com.borpborp.vexora.analysis;
 
 public final class Symbol {
-    public enum Kind { LOCAL, PARAM, FUNCTION, EVENT_PARAM, GLOBAL }
+    public enum Kind { LOCAL, PARAM, FUNCTION, EVENT_PARAM, GLOBAL, LOOP }
 
     private final String name;
     private final Kind kind;

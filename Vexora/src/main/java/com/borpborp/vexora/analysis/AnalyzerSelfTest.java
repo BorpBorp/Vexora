@@ -22,7 +22,7 @@ public final class AnalyzerSelfTest {
             local name: string = event.player.name
             event.player.sendMessage(welcome(name))
             if isStaff(name) then
-                server.broadcast("Staff ${name} joined (${server.onlinePlayers.size() + 1} online, staff check: ${isStaff("x")})")
+                Server.broadcast("Staff ${name} joined (${Server.onlinePlayers.size() + 1} online, staff check: ${isStaff("x")})")
             end
         }
 
@@ -32,13 +32,13 @@ public final class AnalyzerSelfTest {
                 event.cancelled = true
                 event.player.sendMessage("Nope, ${blocksBroken} blocks broken so far")
             } else if blocksBroken >= 100 {
-                server.broadcast("${event.player.name} broke ${blocksBroken} blocks!")
+                Server.broadcast("${event.player.name} broke ${blocksBroken} blocks!")
             } else {
                 return
             }
         end
 
-        on playerQuit { server.broadcast("someone left") }
+        on playerQuit { Server.broadcast("someone left") }
         """;
 
     private final Logger logger;
@@ -104,7 +104,7 @@ public final class AnalyzerSelfTest {
         expectError("recursion needs type", "function f(int n) { return f(n) }\n", "calls itself");
         expectError("mixed returns", "function f(bool b) {\n if b then\n return 1\n end\n return \"x\"\n}\n", "returns both int and string");
         expectError("compare never null", "local i = 1\nlocal b = i == null\n", "can never be null");
-        expectError("reassign server", "server = null\n", "can't be reassigned");
+        expectError("reassign Server", "Server = null\n", "can't be reassigned");
         expectError("int overflow", "local x = 99999999999\n", "doesn't fit in an int");
         expectClean("delay uses event param", "on playerJoin(player) { delay(1000) { player.sendMessage(\"hi\") } }\n");
         expectError("delay needs whole number", "delay(1.5) { return }\n", "whole number");
@@ -127,8 +127,47 @@ public final class AnalyzerSelfTest {
         expectError("functions don't trust outer null checks", "local s: string? = \"a\"\nfunction f(): int { return s.length() }\n", "might be null");
         expectError("handlers see default-null locals as nullable", "local c: int\nc = 0\non playerJoin(p) { c = c + 1 }\n", "might be null");
         expectError("call that may set a variable to null", "local s: string? = \"a\"\nfunction clear() { s = null }\nif s != null then\nclear()\nlocal n = s.length()\nend\n", "might be null");
-        expectError("Java call that may fire a handler", "local s: string? = \"a\"\non playerQuit { s = null }\nif s != null then\nserver.broadcast(\"x\")\nlocal n = s.length()\nend\n", "might be null");
+        expectError("Java call that may fire a handler", "local s: string? = \"a\"\non playerQuit { s = null }\nif s != null then\nServer.broadcast(\"x\")\nlocal n = s.length()\nend\n", "might be null");
         expectClean("handler-local null check survives Java calls", "on playerJoin(player) {\nlocal t: string? = null\nt = player.name\nif t != null {\nplayer.sendMessage(t)\nplayer.sendMessage(t)\n}\n}\n");
+        expectError("misspelled enum name in a comparison", "on blockBreak(event) {\nif event.block.type is \"DIAMOND_OR\" { event.cancelled = true }\n}\n", "has no constant 'DIAMOND_OR'");
+        expectClean("while loop, both styles", "local i = 0\nwhile i < 10 do\ni = i + 1\nend\nwhile i > 0 {\ni = i - 1\n}\n");
+        expectClean("for loops with step, break and continue", "local total = 0\nfor i = 1, 10 do\nif i == 3 then continue end\nif i == 8 then break end\ntotal = total + i\nend\nfor j = 10, 1, -2 { total = total + j }\nfor d = 0.0, 1.0, 0.25 do\nlocal half = d / 2\nend\n");
+        expectError("break outside a loop", "break\n", "only be used inside a while or for loop");
+        expectError("continue inside a delay inside a loop", "on playerJoin(p) {\nwhile true do\ndelay(50) { continue }\nend\n}\n", "only be used inside a while or for loop");
+        expectError("break inside a function inside a loop", "while true do\nfunction f() { break }\nend\n", "only be used inside a while or for loop");
+        expectError("loop variable is read-only", "for i = 1, 3 do\ni = 5\nend\n", "Loop variable 'i' can't be changed");
+        expectError("zero loop step", "for i = 1, 3, 0 do\nend\n", "can't be 0");
+        expectError("non-numeric loop bound", "for i = 1, \"x\" do\nend\n", "needs a number");
+        expectError("while condition must be bool", "while 1 do\nend\n", "must be a bool");
+        expectError("null check doesn't survive a loop that clears it", "local s: string? = \"a\"\nwhile true do\nlocal n = s.length()\ns = null\nend\n", "might be null");
+        expectError("value assigned in a loop might be missing after it", "local x\nwhile false do\nx = 5\nend\nlocal y = x + 1\n", "might be null");
+        expectClean("while null check narrows the body", "local s: string? = \"a\"\nwhile s != null do\nlocal n = s.length()\ns = null\nend\n");
+        expectClean("while == null narrows after the loop", "local s: string? = null\nwhile s == null do\ns = \"x\"\nend\nlocal n = s.length()\n");
+        expectError("break skips the after-loop narrowing", "local s: string? = null\nwhile s == null do\nbreak\nend\nlocal n = s.length()\n", "might be null");
+        expectClean("loop variable captured by a delay", "on playerJoin(player) {\nfor i = 1, 3 do\ndelay(i * 1000) { player.sendMessage(\"${i}\") }\nend\n}\n");
+        expectClean("Java class types on params, returns and locals", "function heal(Player p, double amount) {\np.health = amount\n}\nfunction spot(Entity e): Location {\nreturn e.location\n}\non playerJoin(player) {\nheal(player, 20.0)\nlocal where: Location = spot(player)\nlocal target: Player?\nif target != null { target.sendMessage(\"hi\") }\nlocal block: Block = where.block\nlocal kind: Material = block.type\n}\n");
+        expectError("unknown class type", "local p: Playr? = null\n", "Unknown type 'Playr'");
+        expectError("wrong Java type assigned", "on blockBreak(event) {\nlocal p: Player = event.block\n}\n", "Can't put Block into 'p', which is Player");
+        expectError("Java-typed local starts null", "local p: Player\non playerJoin(player) {\np.sendMessage(\"x\")\n}\n", "might be null");
+        expectClean("subclass passed where a parent type is wanted", "function f(LivingEntity e) {\n}\non playerJoin(player) {\nf(player)\n}\n");
+        expectError("parent passed where a subclass is wanted", "function f(Player p) {\n}\non entityDamage(event) {\nf(event.entity)\n}\n", "must be Player, not Entity");
+        expectClean("string into a Component local", "local c: Component = \"<red>hi\"\n");
+        expectError("Component can't be compared with a string", "function f(Component c): bool { return c == \"x\" }\n", "Can't compare Component with string");
+        expectClean("long type and literals", "local big: long = 3000000000L\nlocal small: long = 5\nlocal min = -9223372036854775808L\nfunction twice(long n): long { return n * 2 }\nlocal t = twice(big)\n");
+        expectError("long literal too big", "local x = 9223372036854775808L\n", "doesn't fit in a long");
+        expectError("big int literal suggests L", "local x = 3000000000\n", "add L to make it a long");
+        expectError("long into int", "local x: int = 5L\n", "Can't put long into 'x', which is int");
+        expectClean("lists: literals, methods and for-in", "local gens: list<Location> = []\nlocal nums = [1, 2, 3]\nlocal wide: list<double> = [1, 2.5]\nnums.add(4)\nlocal has = nums.contains(2)\nlocal first = nums.get(0) + 1\nnums.set(0, 9)\nlocal n = nums.size + nums.size()\nfor x in nums do\nlocal y = x * 2\nend\nfunction total(list<int> values): int {\nlocal t = 0\nfor v in values { t = t + v }\nreturn t\n}\nlocal sum = total([1, 2])\nlocal nested: list<list<string>> = [[\"a\"], []]\n");
+        expectError("empty list needs a type", "local x = []\n", "Can't tell the item type of an empty list");
+        expectError("mixed list items", "local x = [1, \"a\"]\n", "must all be the same type");
+        expectError("wrong item added", "local x = [1]\nx.add(\"a\")\n", "Can't put string into a list<int>");
+        expectError("lists are not interchangeable", "local a = [1]\nlocal b: list<long> = a\n", "Can't put list<int> into 'b', which is list<long>");
+        expectError("list index must be int", "local a = [1]\nlocal b = a.get(1L)\n", "index for 'get' must be an int");
+        expectError("unknown list method", "local a = [1]\na.push(2)\n", "has no method 'push'");
+        expectError("nullable list needs a check", "local a: list<int>?\nfor x in a do\nend\n", "might be null");
+        expectError("loop over a non-list", "for x in 5 do\nend\n", "Can only loop over a list");
+        expectError("list of nullable numbers", "local a: list<int?> = []\n", "Lists can't hold int?");
+        expectError("for-in variable is read-only", "for x in [1] do\nx = 2\nend\n", "Loop variable 'x' can't be changed");
         expectReuseRejected();
         expectExposedTypes();
 

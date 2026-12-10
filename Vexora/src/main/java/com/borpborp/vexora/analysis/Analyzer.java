@@ -54,6 +54,7 @@ public final class Analyzer {
 
     private final EventRegistry events;
     private final JavaInterop interop;
+    private final TypeRegistry javaTypes = new TypeRegistry();
 
     private final Map<AST.Expression, VType> types = new IdentityHashMap<>();
     private final Map<AST.Expression, Symbol> resolved = new IdentityHashMap<>();
@@ -86,6 +87,7 @@ public final class Analyzer {
     private int depth;
     private boolean depthReported;
     private int inferenceChain;
+    private int loopDepth;
 
     public Analyzer(EventRegistry events, JavaInterop interop) {
         this.events = events;
@@ -169,6 +171,9 @@ public final class Analyzer {
                     case AST.DelayStatement delay -> {
                         pending.push(new PendingBlock(delay.body(), true));
                     }
+                    case AST.WhileStatement loop -> pending.push(new PendingBlock(loop.body(), block.inBody()));
+                    case AST.ForStatement loop -> pending.push(new PendingBlock(loop.body(), block.inBody()));
+                    case AST.ForEachStatement loop -> pending.push(new PendingBlock(loop.body(), block.inBody()));
                     default -> {}
                 }
             }
@@ -222,13 +227,16 @@ public final class Analyzer {
         }
 
         int savedDepth = depth;
+        int savedLoops = loopDepth;
         depth = 0;
+        loopDepth = 0;
         inferenceChain++;
         try {
             checkFunctionBody(info);
         } finally {
             inferenceChain--;
             depth = savedDepth;
+            loopDepth = savedLoops;
         }
     }
 
@@ -294,6 +302,10 @@ public final class Analyzer {
         }
         if (!returnsOnEveryPath) {
             error(line, "Function '" + context.name() + "' doesn't return a value on every path");
+        }
+        if (isEmptyList(result)) {
+            error(line, "Function '" + context.name() + "' only returns an empty list; add a return type like ': list<int>'");
+            return VType.Error.INSTANCE;
         }
         if (result == VType.Prim.NULL) {
             error(line, "Function '" + context.name() + "' only returns null; add a return type like ': string?'");
@@ -407,6 +419,11 @@ public final class Analyzer {
                 case AST.ExpressionStatement s -> checkExpression(s.expression(), scope);
                 case AST.FunctionDeclaration s -> checkNestedFunction(s, scope);
                 case AST.DelayStatement s -> checkDelay(s, scope);
+                case AST.WhileStatement s -> checkWhile(s, scope);
+                case AST.ForStatement s -> checkFor(s, scope);
+                case AST.ForEachStatement s -> checkForEach(s, scope);
+                case AST.BreakStatement s -> requireLoop(s.line(), "break");
+                case AST.ContinueStatement s -> requireLoop(s.line(), "continue");
             }
         } finally {
             depth--;
@@ -445,6 +462,9 @@ public final class Analyzer {
             } else if (initial == VType.Prim.NULL) {
                 error(line, "Can't tell the type of '" + name + "' from null; add a type like 'local " + name + ": string? = null'");
                 type = VType.Error.INSTANCE;
+            } else if (isEmptyList(initial)) {
+                error(line, "Can't tell the item type of an empty list; add a type like 'local " + name + ": list<int> = []'");
+                type = VType.Error.INSTANCE;
             } else if (!requireValue(initial, line)) {
                 type = VType.Error.INSTANCE;
             } else {
@@ -452,6 +472,7 @@ public final class Analyzer {
             }
         } else {
             type = declared;
+            if (initial != null) initial = fitListLiteral(statement.initializer(), initial, declared);
             if (initial != null && requireValue(initial, line) && !Types.isAssignable(declared, initial)) {
                 error(line, "Can't put " + Types.describe(initial) + " into '" + name + "', which is " + Types.describe(declared));
             }
@@ -497,6 +518,10 @@ public final class Analyzer {
                         error(line, "Event parameter '" + symbol.name() + "' can't be reassigned");
                         return;
                     }
+                    case LOOP -> {
+                        error(line, "Loop variable '" + symbol.name() + "' can't be changed; copy it into a local first");
+                        return;
+                    }
                     default -> {}
                 }
 
@@ -510,9 +535,13 @@ public final class Analyzer {
                         error(line, "Can't tell the type of '" + symbol.name() + "' from null; give it a type like 'local " + symbol.name() + ": string?'");
                         symbol.inferType(VType.Error.INSTANCE);
                     } else {
+                        if (isEmptyList(value)) {
+                            error(line, "Can't tell the item type of an empty list; give '" + symbol.name() + "' a type like 'local " + symbol.name() + ": list<int>'");
+                            value = VType.Error.INSTANCE;
+                        }
                         symbol.inferType(hasValue ? value : VType.Error.INSTANCE);
                     }
-                } else if (hasValue && !Types.isAssignable(symbol.type(), value)) {
+                } else if (hasValue && !Types.isAssignable(symbol.type(), value = fitListLiteral(statement.value(), value, symbol.type()))) {
                     error(line, "Can't put " + Types.describe(value) + " into '" + symbol.name() + "', which is " + Types.describe(symbol.type()));
                 }
                 types.put(target, symbol.type());
@@ -597,7 +626,7 @@ public final class Analyzer {
         }
         if (statement.value() == null) {
             if (declared != VType.Prim.VOID) error(line, "Function '" + context.name() + "' must return " + withArticle(declared));
-        } else if (requireValue(value, line) && !Types.isAssignable(declared, value)) {
+        } else if (requireValue(value, line) && !Types.isAssignable(declared, value = fitListLiteral(statement.value(), value, declared))) {
             error(line, "Function '" + context.name() + "' returns " + Types.describe(declared) + ", not " + Types.describe(value));
         }
     }
@@ -613,11 +642,173 @@ public final class Analyzer {
         DelayFrame frame = new DelayFrame(bodyScope, new LinkedHashSet<>());
         contexts.push(new Context(ContextKind.DELAY, null, VType.Prim.VOID, new ArrayList<>()));
         delayFrames.push(frame);
+        int savedLoops = loopDepth;
+        loopDepth = 0;
         checkBlock(statement.body(), bodyScope);
+        loopDepth = savedLoops;
         delayFrames.pop();
         contexts.pop();
 
         delayCaptures.put(statement, List.copyOf(frame.captures()));
+    }
+
+    private void requireLoop(int line, String keyword) {
+        if (loopDepth == 0) error(line, "'" + keyword + "' can only be used inside a while or for loop");
+    }
+
+    private void checkWhile(AST.WhileStatement statement, Scope scope) {
+        List<Symbol> changed = changedByLoop(statement.condition(), statement.body(), scope);
+        Scope loopScope = enterLoop(changed, scope);
+
+        VType condition = checkExpression(statement.condition(), loopScope);
+        requireBool(condition, statement.line(), "The while condition");
+
+        Scope bodyScope = new Scope(loopScope);
+        narrowAll(bodyScope, nullChecks(statement.condition(), loopScope, 0).whenTrue());
+        checkLoopBody(statement.body(), bodyScope);
+
+        leaveLoop(changed, scope);
+        if (!breaksOut(statement.body(), 0)) {
+            narrowAll(scope, nullChecks(statement.condition(), scope, 0).whenFalse());
+        }
+    }
+
+    private void checkFor(AST.ForStatement statement, Scope scope) {
+        int line = statement.line();
+        VType start = checkExpression(statement.start(), scope);
+        VType end = checkExpression(statement.end(), scope);
+        VType step = statement.step() == null ? VType.Prim.INT : checkExpression(statement.step(), scope);
+
+        boolean numeric = requireNumeric(start, line, "The loop start")
+            & requireNumeric(end, line, "The loop end")
+            & requireNumeric(step, line, "The loop step");
+        VType type = numeric ? Types.widerNumeric(Types.widerNumeric(start, end), step) : VType.Error.INSTANCE;
+        if (statement.step() != null && isZeroLiteral(unwrapNegation(statement.step()))) {
+            error(line, "The loop step can't be 0; the loop would never finish");
+        }
+
+        List<Symbol> changed = changedByLoop(null, statement.body(), scope);
+        Scope bodyScope = new Scope(enterLoop(changed, scope));
+        Symbol variable = new Symbol(statement.variable(), type, Symbol.Kind.LOOP, line);
+        bodyScope.declare(variable);
+        declarations.put(statement, variable);
+        checkLoopBody(statement.body(), bodyScope);
+
+        leaveLoop(changed, scope);
+    }
+
+    private void checkLoopBody(List<AST.Statement> body, Scope bodyScope) {
+        loopDepth++;
+        try {
+            checkBlock(body, bodyScope);
+        } finally {
+            loopDepth--;
+        }
+    }
+
+    private List<Symbol> changedByLoop(AST.Expression condition, List<AST.Statement> body, Scope scope) {
+        LoopEffects effects = loopEffects(condition, body);
+        List<Symbol> changed = new ArrayList<>();
+        for (Symbol symbol : scope.narrowedInView()) {
+            if (scope.lookup(symbol.name()) != symbol) continue;
+            if (effects.assigned().contains(symbol.name())
+                || (effects.calls() && assignedInBodies.contains(symbol.name()))) {
+                changed.add(symbol);
+            }
+        }
+        for (String name : effects.assigned()) {
+            Symbol symbol = scope.lookup(name);
+            if (symbol != null && symbol.type() == null && !changed.contains(symbol)) changed.add(symbol);
+        }
+        return changed;
+    }
+
+    private static Scope enterLoop(List<Symbol> changed, Scope scope) {
+        Scope loopScope = new Scope(scope);
+        for (Symbol symbol : changed) {
+            VType outside = Scope.outsideType(symbol);
+            if (outside != null) loopScope.narrow(symbol, outside);
+        }
+        return loopScope;
+    }
+
+    private record LoopEffects(Set<String> assigned, boolean calls) {}
+
+    private static LoopEffects loopEffects(AST.Expression condition, List<AST.Statement> body) {
+        Set<String> assigned = new HashSet<>();
+        boolean calls = false;
+        Deque<Object> pending = new ArrayDeque<>(body);
+        if (condition != null) pending.push(condition);
+
+        while (!pending.isEmpty()) {
+            Object node = pending.pop();
+            switch (node) {
+                case AST.AssignStatement s -> {
+                    if (s.target() instanceof AST.VariableReference ref) assigned.add(ref.name());
+                    else calls = true;
+                    pending.push(s.value());
+                }
+                case AST.LocalDeclaration s -> { if (s.initializer() != null) pending.push(s.initializer()); }
+                case AST.IfStatement s -> {
+                    pending.push(s.condition());
+                    pending.addAll(s.thenBody());
+                    pending.addAll(s.elseBody());
+                }
+                case AST.ExpressionStatement s -> pending.push(s.expression());
+                case AST.ReturnStatement s -> { if (s.value() != null) pending.push(s.value()); }
+                case AST.WhileStatement s -> {
+                    pending.push(s.condition());
+                    pending.addAll(s.body());
+                }
+                case AST.ForStatement s -> {
+                    pending.push(s.start());
+                    pending.push(s.end());
+                    if (s.step() != null) pending.push(s.step());
+                    pending.addAll(s.body());
+                }
+                case AST.ForEachStatement s -> {
+                    pending.push(s.iterable());
+                    pending.addAll(s.body());
+                }
+                case AST.DelayStatement s -> pending.push(s.duration());
+                case AST.Call e -> {
+                    calls = true;
+                    pending.push(e.callee());
+                    pending.addAll(e.arguments());
+                }
+                case AST.Binary e -> {
+                    pending.push(e.left());
+                    pending.push(e.right());
+                }
+                case AST.Unary e -> pending.push(e.operand());
+                case AST.MemberAccess e -> pending.push(e.target());
+                case AST.InterpolatedString e -> pending.addAll(e.parts());
+                case AST.ListLiteral e -> pending.addAll(e.elements());
+                default -> {}
+            }
+        }
+        return new LoopEffects(assigned, calls);
+    }
+
+    private static boolean breaksOut(List<AST.Statement> statements, int level) {
+        if (level >= MAX_DEPTH) return true;
+        for (AST.Statement statement : statements) {
+            if (statement instanceof AST.BreakStatement) return true;
+            if (statement instanceof AST.IfStatement branch
+                && (breaksOut(branch.thenBody(), level + 1) || breaksOut(branch.elseBody(), level + 1))) return true;
+        }
+        return false;
+    }
+
+    private static AST.Expression unwrapNegation(AST.Expression expression) {
+        return expression instanceof AST.Unary unary && unary.operator() == TokenType.MINUS ? unary.operand() : expression;
+    }
+
+    private void leaveLoop(List<Symbol> changed, Scope scope) {
+        for (Symbol symbol : changed) {
+            VType outside = Scope.outsideType(symbol);
+            if (outside != null) scope.narrow(symbol, outside);
+        }
     }
 
     private VType checkExpression(AST.Expression expression, Scope scope) {
@@ -634,6 +825,7 @@ public final class Analyzer {
                 case AST.MemberAccess e -> checkMemberAccess(e, scope);
                 case AST.Call e -> checkCall(e, scope);
                 case AST.InterpolatedString e -> checkInterpolated(e, scope);
+                case AST.ListLiteral e -> checkListLiteral(e, scope);
             };
             types.put(expression, type);
             return type;
@@ -649,9 +841,18 @@ public final class Analyzer {
                 try {
                     Integer.parseInt(negated ? "-" + digits : digits);
                 } catch (NumberFormatException e) {
-                    error(expression.line(), "Number " + (negated ? "-" : "") + digits + " doesn't fit in an int");
+                    error(expression.line(), "Number " + (negated ? "-" : "") + digits + " doesn't fit in an int; add L to make it a long, like " + digits + "L");
                 }
                 yield VType.Prim.INT;
+            }
+            case LONG_LIT -> {
+                String digits = expression.token().lexeme();
+                try {
+                    Long.parseLong(negated ? "-" + digits : digits);
+                } catch (NumberFormatException e) {
+                    error(expression.line(), "Number " + (negated ? "-" : "") + digits + " doesn't fit in a long");
+                }
+                yield VType.Prim.LONG;
             }
             case FLOAT_LIT -> VType.Prim.FLOAT;
             case DOUBLE_LIT -> VType.Prim.DOUBLE;
@@ -689,7 +890,7 @@ public final class Analyzer {
         int line = expression.line();
         if (expression.operator() == TokenType.MINUS
             && expression.operand() instanceof AST.Literal literal
-            && literal.token().type() == TokenType.INT_LIT) {
+            && (literal.token().type() == TokenType.INT_LIT || literal.token().type() == TokenType.LONG_LIT)) {
             VType type = checkLiteral(literal, true);
             types.put(literal, type);
             return type;
@@ -759,6 +960,9 @@ public final class Analyzer {
                     } else {
                         error(line, "Can't compare " + Types.describe(left) + " with " + Types.describe(right));
                     }
+                } else {
+                    checkEnumName(expression.left(), right, line);
+                    checkEnumName(expression.right(), left, line);
                 }
                 yield VType.Prim.BOOL;
             }
@@ -767,6 +971,24 @@ public final class Analyzer {
                 yield VType.Error.INSTANCE;
             }
         };
+    }
+
+    private void checkEnumName(AST.Expression text, VType other, int line) {
+        if (!(text instanceof AST.Literal literal) || literal.token().type() != TokenType.STRING_LIT) return;
+        if (!(Types.stripNullable(other) instanceof VType.JavaType java) || !java.cls().isEnum()) return;
+
+        Object[] constants;
+        try {
+            constants = java.cls().getEnumConstants();
+        } catch (LinkageError e) {
+            return;
+        }
+        if (constants == null) return;
+        String name = literal.token().lexeme();
+        for (Object constant : constants) {
+            if (((Enum<?>) constant).name().equals(name)) return;
+        }
+        error(line, java.cls().getSimpleName() + " has no constant '" + name + "', so this check is always the same");
     }
 
     private VType checkMemberAccess(AST.MemberAccess expression, Scope scope) {
@@ -786,6 +1008,12 @@ public final class Analyzer {
             }
         }
         VType owner = checkExpression(expression.target(), scope);
+        if (owner instanceof VType.ListType list) {
+            if (expression.memberName().equals("size")) return VType.Prim.INT;
+            if (expression.memberName().equals("empty") || expression.memberName().equals("isEmpty")) return VType.Prim.BOOL;
+            error(expression.line(), Types.describe(list) + " has no property '" + expression.memberName() + "'; use size or empty");
+            return VType.Error.INSTANCE;
+        }
         Class<?> ownerClass = javaOwner(owner, expression.line(), expression.memberName());
         if (ownerClass == null) return VType.Error.INSTANCE;
 
@@ -822,6 +1050,13 @@ public final class Analyzer {
         if (expression.callee() instanceof AST.MemberAccess member) {
             VType owner = checkExpression(member.target(), scope);
             List<VType> args = checkArguments(expression.arguments(), scope);
+            if (Types.stripNullable(owner) instanceof VType.ListType list) {
+                if (Types.isNullable(owner)) {
+                    error(line, "Can't use '." + member.memberName() + "' here because the list might be null; check it with '!= null' first");
+                    return VType.Error.INSTANCE;
+                }
+                return args == null ? VType.Error.INSTANCE : checkListCall(list, member.memberName(), args, line);
+            }
             Class<?> ownerClass = javaOwner(owner, member.line(), member.memberName());
             if (ownerClass == null || args == null) return VType.Error.INSTANCE;
 
@@ -863,7 +1098,12 @@ public final class Analyzer {
                 error(line, "'" + reference.name() + "' is not a function");
                 return VType.Error.INSTANCE;
             }
-            if (args != null) checkFunctionArguments(info, args, line);
+            if (args != null) {
+                for (int i = 0; i < args.size() && i < info.paramTypes.size(); i++) {
+                    args.set(i, fitListLiteral(expression.arguments().get(i), args.get(i), info.paramTypes.get(i)));
+                }
+                checkFunctionArguments(info, args, line);
+            }
             forgetNullChecks(scope, info.parent);
 
             if (info.returnType == null) ensureChecked(info);
@@ -997,7 +1237,7 @@ public final class Analyzer {
     }
 
     private static boolean isZeroLiteral(AST.Expression expression) {
-        if (!(expression instanceof AST.Literal literal) || literal.token().type() != TokenType.INT_LIT) return false;
+        if (!(expression instanceof AST.Literal literal) || (literal.token().type() != TokenType.INT_LIT && literal.token().type() != TokenType.LONG_LIT)) return false;
         return literal.token().lexeme().chars().allMatch(c -> c == '0');
     }
 
@@ -1051,18 +1291,149 @@ public final class Analyzer {
     private VType resolveType(AST.TypeRef ref, int line) {
         if (ref == null) return null;
 
+        if (ref.name().equals("list")) {
+            if (ref.element() == null) {
+                error(line, "Write the item type of the list, like list<int>");
+                return VType.Error.INSTANCE;
+            }
+            VType element = resolveType(ref.element(), line);
+            if (!supportedListItem(element, line)) element = VType.Error.INSTANCE;
+            VType list = new VType.ListType(element);
+            return ref.nullable() ? Types.makeNullable(list) : list;
+        }
+
         VType base = switch (ref.name()) {
             case "int" -> VType.Prim.INT;
+            case "long" -> VType.Prim.LONG;
             case "float" -> VType.Prim.FLOAT;
             case "double" -> VType.Prim.DOUBLE;
             case "string" -> VType.Prim.STRING;
             case "bool" -> VType.Prim.BOOL;
             default -> {
+                var java = javaTypes.resolve(ref.name());
+                if (java.isPresent()) yield Types.fromJava(java.get());
                 error(line, "Unknown type '" + ref.name() + "'");
                 yield VType.Error.INSTANCE;
             }
         };
         return ref.nullable() ? Types.makeNullable(base) : base;
+    }
+
+    private boolean supportedListItem(VType element, int line) {
+        if (element instanceof VType.Nullable nullable && (Types.isNumeric(nullable.inner()) || nullable.inner() == VType.Prim.BOOL)) {
+            error(line, "Lists can't hold " + Types.describe(element) + " yet; use " + Types.describe(nullable.inner()) + " instead");
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean isEmptyList(VType type) {
+        return type instanceof VType.ListType list && list.element() == null;
+    }
+
+    private VType fitListLiteral(AST.Expression expression, VType value, VType target) {
+        if (!(expression instanceof AST.ListLiteral literal) || target == null) return value;
+        if (!(Types.stripNullable(target) instanceof VType.ListType list) || list.element() == null) return value;
+        for (AST.Expression element : literal.elements()) {
+            VType type = types.get(element);
+            if (type == null || !Types.isAssignable(list.element(), type)) return value;
+        }
+        types.put(expression, list);
+        return list;
+    }
+
+    private VType checkListLiteral(AST.ListLiteral expression, Scope scope) {
+        VType element = null;
+        boolean ok = true;
+        for (AST.Expression item : expression.elements()) {
+            VType type = checkExpression(item, scope);
+            if (!requireValue(type, item.line()) || Types.isError(type)) {
+                ok = false;
+                continue;
+            }
+            if (!ok) continue;
+            VType merged = unify(element, type);
+            if (merged == null) {
+                error(item.line(), "List items must all be the same type, but this list has " + Types.describe(element) + " and " + Types.describe(type));
+                ok = false;
+            } else {
+                element = merged;
+            }
+        }
+        if (!ok) return VType.Error.INSTANCE;
+        if (element == VType.Prim.NULL) {
+            error(expression.line(), "Can't tell the item type from null; add a type like 'local x: list<string?> = [null]'");
+            return VType.Error.INSTANCE;
+        }
+        if (element != null && !supportedListItem(element, expression.line())) return VType.Error.INSTANCE;
+        return new VType.ListType(element);
+    }
+
+    private VType checkListCall(VType.ListType list, String name, List<VType> args, int line) {
+        VType element = list.element();
+        if (element == null) {
+            error(line, "This list has no item type yet; give it one like 'local x: list<int> = []'");
+            return VType.Error.INSTANCE;
+        }
+        int expected = switch (name) {
+            case "size", "isEmpty", "clear" -> 0;
+            case "add", "remove", "contains", "indexOf", "get", "removeAt" -> 1;
+            case "set" -> 2;
+            default -> -1;
+        };
+        if (expected < 0) {
+            error(line, Types.describe(list) + " has no method '" + name + "'; lists have add, remove, removeAt, contains, indexOf, get, set, size, isEmpty and clear");
+            return VType.Error.INSTANCE;
+        }
+        if (args.size() != expected) {
+            error(line, "'" + name + "' takes " + expected + " argument(s) but got " + args.size());
+            return VType.Error.INSTANCE;
+        }
+
+        boolean indexed = name.equals("get") || name.equals("removeAt") || name.equals("set");
+        if (indexed && !Types.isError(args.get(0)) && args.get(0) != VType.Prim.INT) {
+            error(line, "The index for '" + name + "' must be an int, not " + Types.describe(args.get(0)));
+        }
+        int itemIndex = name.equals("set") ? 1 : 0;
+        if (!indexed || name.equals("set")) {
+            VType item = args.size() > itemIndex ? args.get(itemIndex) : null;
+            if (item != null && !Types.isAssignable(element, item)) {
+                error(line, "Can't put " + Types.describe(item) + " into " + withArticle(list));
+            }
+        }
+
+        return switch (name) {
+            case "size", "indexOf" -> VType.Prim.INT;
+            case "isEmpty", "remove", "contains" -> VType.Prim.BOOL;
+            case "get", "removeAt" -> element;
+            default -> VType.Prim.VOID;
+        };
+    }
+
+    private void checkForEach(AST.ForEachStatement statement, Scope scope) {
+        int line = statement.line();
+        VType iterable = checkExpression(statement.iterable(), scope);
+        VType element = VType.Error.INSTANCE;
+        if (!Types.isError(iterable)) {
+            if (Types.isNullable(iterable)) {
+                error(line, "This list might be null; check it with '!= null' first");
+            } else if (iterable instanceof VType.ListType list && list.element() != null) {
+                element = list.element();
+            } else if (isEmptyList(iterable)) {
+                error(line, "Can't loop over an empty list with no item type");
+            } else {
+                error(line, "Can only loop over a list, not " + Types.describe(iterable));
+            }
+        }
+
+        List<Symbol> changed = changedByLoop(null, statement.body(), scope);
+        Scope bodyScope = new Scope(enterLoop(changed, scope));
+        Symbol variable = new Symbol(statement.variable(), element, Symbol.Kind.LOOP, line);
+        bodyScope.declare(variable);
+        declarations.put(statement, variable);
+        checkLoopBody(statement.body(), bodyScope);
+
+        leaveLoop(changed, scope);
     }
 
     private static String withArticle(VType type) {
@@ -1080,7 +1451,7 @@ public final class Analyzer {
 
     private boolean isCapturable(Symbol symbol) {
         boolean variable = switch(symbol.kind()) {
-            case LOCAL, PARAM, EVENT_PARAM -> true;
+            case LOCAL, PARAM, EVENT_PARAM, LOOP -> true;
             case FUNCTION, GLOBAL -> false;
         };
         return variable && !scriptScope.canSee(symbol);

@@ -7,7 +7,8 @@ public final class AST {
 
     public record ScriptEventHandler(String eventName, List<HandlerParameter> parameters, List<Statement> body, int line) {}
 
-    public sealed interface Statement permits LocalDeclaration, IfStatement, ExpressionStatement, FunctionDeclaration, ReturnStatement, AssignStatement, DelayStatement {
+    public sealed interface Statement permits LocalDeclaration, IfStatement, ExpressionStatement, FunctionDeclaration, ReturnStatement, AssignStatement, DelayStatement,
+        WhileStatement, ForStatement, ForEachStatement, BreakStatement, ContinueStatement {
         int line();
     }
 
@@ -15,7 +16,11 @@ public final class AST {
         int line();
     }
 
-    public record TypeRef(String name, boolean nullable) {}
+    public record TypeRef(String name, boolean nullable, TypeRef element) {
+        public TypeRef(String name, boolean nullable) {
+            this(name, nullable, null);
+        }
+    }
 
     public record FunctionParameter(TypeRef typeName, String name) {}
     
@@ -35,7 +40,17 @@ public final class AST {
 
     public record DelayStatement(Expression duration, List<Statement> body, int line) implements Statement {}
 
-    public sealed interface Expression permits Literal, VariableReference, Unary, Binary, MemberAccess, Call, InterpolatedString {
+    public record WhileStatement(Expression condition, List<Statement> body, int line) implements Statement {}
+
+    public record ForStatement(String variable, Expression start, Expression end, Expression step, List<Statement> body, int line) implements Statement {}
+
+    public record ForEachStatement(String variable, Expression iterable, List<Statement> body, int line) implements Statement {}
+
+    public record BreakStatement(int line) implements Statement {}
+
+    public record ContinueStatement(int line) implements Statement {}
+
+    public sealed interface Expression permits Literal, VariableReference, Unary, Binary, MemberAccess, Call, InterpolatedString, ListLiteral {
         int line();
     }
 
@@ -52,4 +67,6 @@ public final class AST {
     public record Call(Expression callee, List<Expression> arguments, int line) implements Expression {}
 
     public record InterpolatedString(List<Expression> parts, int line) implements Expression {}
+
+    public record ListLiteral(List<Expression> elements, int line) implements Expression {}
 }

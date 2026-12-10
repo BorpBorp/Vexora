@@ -15,7 +15,7 @@ public class Parser {
         }
     }
 
-    private static final Set<TokenType> TYPE_TOKENS = Set.of(TokenType.INT, TokenType.DOUBLE, TokenType.FLOAT, TokenType.STRING, TokenType.BOOLEAN);
+    private static final Set<TokenType> TYPE_TOKENS = Set.of(TokenType.INT, TokenType.LONG, TokenType.DOUBLE, TokenType.FLOAT, TokenType.STRING, TokenType.BOOLEAN);
 
     private final String scriptName;
     private final List<Token> tokens;
@@ -116,6 +116,10 @@ public class Parser {
         if (check(TokenType.RETURN)) return parseReturn();
         if (check(TokenType.FUNCTION)) return parseFunction();
         if (check(TokenType.DELAY)) return parseDelay();
+        if (check(TokenType.WHILE)) return parseWhile();
+        if (check(TokenType.FOR)) return parseFor();
+        if (check(TokenType.BREAK)) return new BreakStatement(advance().line());
+        if (check(TokenType.CONTINUE)) return new ContinueStatement(advance().line());
 
         int line = peek().line();
         Expression expr = parseExpression();
@@ -139,6 +143,41 @@ public class Parser {
         List<Statement> body = parseBody("delay");
 
         return new DelayStatement(exp, body, line);
+    }
+
+    private Statement parseWhile() {
+        Token whileTok = advance();
+        Expression condition = parseExpression();
+        return new WhileStatement(condition, parseLoopBody("while"), whileTok.line());
+    }
+
+    private Statement parseFor() {
+        Token forTok = advance();
+        Token variable = expect(TokenType.IDENT, "Expected a variable name after 'for'");
+        if (match(TokenType.IN)) {
+            Expression iterable = parseExpression();
+            return new ForEachStatement(variable.lexeme(), iterable, parseLoopBody("for"), forTok.line());
+        }
+        expect(TokenType.ASSIGN, "Expected '=' or 'in' after the loop variable");
+        Expression start = parseExpression();
+        expect(TokenType.COMMA, "Expected ',' between the start and end of the loop");
+        Expression end = parseExpression();
+        Expression step = null;
+        if (match(TokenType.COMMA)) step = parseExpression();
+        return new ForStatement(variable.lexeme(), start, end, step, parseLoopBody("for"), forTok.line());
+    }
+
+    private List<Statement> parseLoopBody(String kind) {
+        skipEols();
+        if (match(TokenType.LBRACE)) {
+            List<Statement> body = parseBlock();
+            expect(TokenType.RBRACE, "Expected '}' to close '" + kind + "'");
+            return body;
+        }
+        expect(TokenType.DO, "Expected 'do' or '{' after the '" + kind + "' header");
+        List<Statement> body = parseBlock();
+        expect(TokenType.END, "Expected 'end' to close '" + kind + "'");
+        return body;
     }
 
     private Statement parseLocal() {
@@ -309,7 +348,7 @@ public class Parser {
     private Expression parsePrimary() {
         Token t = peek();
         switch (t.type()) {
-            case TokenType.INT_LIT, TokenType.DOUBLE_LIT, TokenType.FLOAT_LIT, TokenType.TRUE, TokenType.FALSE, TokenType.NULL -> {
+            case TokenType.INT_LIT, TokenType.LONG_LIT, TokenType.DOUBLE_LIT, TokenType.FLOAT_LIT, TokenType.TRUE, TokenType.FALSE, TokenType.NULL -> {
                 advance();
                 return new Literal(t, t.line());
             }
@@ -327,6 +366,20 @@ public class Parser {
                 skipEols();
                 expect(TokenType.RPAREN, "Expected ')' after expression");
                 return inner;
+            }
+            case TokenType.LBRACKET -> {
+                advance();
+                List<Expression> elements = new ArrayList<>();
+                skipEols();
+                if (!check(TokenType.RBRACKET)) {
+                    do {
+                        skipEols();
+                        elements.add(parseExpression());
+                        skipEols();
+                    } while (match(TokenType.COMMA));
+                }
+                expect(TokenType.RBRACKET, "Expected ']' to close the list");
+                return new ListLiteral(elements, t.line());
             }
             default -> throw error(t, "Expected expression");
         }
@@ -388,11 +441,16 @@ public class Parser {
 
     private TypeRef parseType() {
         Token type = advance();
-        if (!TYPE_TOKENS.contains(type.type())) {
+        if (!TYPE_TOKENS.contains(type.type()) && type.type() != TokenType.IDENT) {
             throw error(type, "Expected a type");
         }
+        TypeRef element = null;
+        if (type.type() == TokenType.IDENT && type.lexeme().equals("list") && match(TokenType.LESS_THAN)) {
+            element = parseType();
+            expect(TokenType.GREATER_THAN, "Expected '>' to close 'list<'");
+        }
         boolean nullable = match(TokenType.NULLABLE);
-        return new TypeRef(type.lexeme(), nullable);
+        return new TypeRef(type.lexeme(), nullable, element);
     }
 
     private List<Statement> parseBody(String kind) {

@@ -86,7 +86,8 @@ public class ScriptManager {
                     try {
                         method.invoke(null, event);
                     } catch (Throwable t) {
-                        plugin.getLogger().warning("[Vexora] " + scriptName + ": " + t);
+                        Throwable cause = t instanceof java.lang.reflect.InvocationTargetException wrapped && wrapped.getCause() != null ? wrapped.getCause() : t;
+                        plugin.getLogger().warning("[Vexora] " + scriptName + ": " + cause);
                     }
                 }, plugin);
             }

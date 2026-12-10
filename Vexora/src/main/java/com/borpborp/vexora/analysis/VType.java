@@ -11,5 +11,7 @@ public sealed interface VType {
 
     record FunctionType(List<VType> params, VType returnType) implements VType {}
 
+    record ListType(VType element) implements VType {}
+
     enum Error implements VType { INSTANCE }
 }

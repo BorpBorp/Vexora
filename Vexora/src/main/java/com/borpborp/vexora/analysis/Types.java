@@ -88,7 +88,17 @@ public final class Types {
             return javaTarget.cls().isAssignableFrom(javaSource.cls());
         }
 
-        return false;
+        if (target instanceof VType.ListType listTarget && source instanceof VType.ListType listSource) {
+            return listSource.element() == null || isError(listSource.element()) || isError(listTarget.element())
+                || listSource.element().equals(listTarget.element());
+        }
+
+        return source == VType.Prim.STRING && isComponent(target);
+    }
+
+    public static boolean isComponent(VType type) {
+        return type instanceof VType.JavaType java
+            && (java.cls() == net.kyori.adventure.text.Component.class || java.cls() == net.kyori.adventure.text.ComponentLike.class);
     }
 
     public static boolean isComparable(VType a, VType b) {
@@ -102,7 +112,9 @@ public final class Types {
         if (isNumeric(left) && isNumeric(right)) return true;
         if (isEnum(left) && right == VType.Prim.STRING) return true;
         if (isEnum(right) && left == VType.Prim.STRING) return true;
-        return isAssignable(left, right) || isAssignable(right, left);
+        if (left instanceof VType.ListType && right instanceof VType.ListType) return isAssignable(left, right) || isAssignable(right, left);
+        return left instanceof VType.JavaType l && right instanceof VType.JavaType r
+            && (l.cls().isAssignableFrom(r.cls()) || r.cls().isAssignableFrom(l.cls()));
     }
 
     public static String describe(VType type) {
@@ -111,6 +123,7 @@ public final class Types {
             case VType.Nullable nullable -> describe(nullable.inner()) + "?";
             case VType.JavaType java -> java.cls().getSimpleName();
             case VType.FunctionType function -> "function(" + function.params().stream().map(Types::describe).collect(Collectors.joining(", ")) + ")";
+            case VType.ListType list -> list.element() == null ? "empty list" : "list<" + describe(list.element()) + ">";
             case VType.Error.INSTANCE -> "<error>";
             default -> throw new IllegalStateException("Unhandled VType: " + type);
         };

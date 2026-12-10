@@ -11,7 +11,7 @@ public final class Lexer {
         ON, FUNCTION, LOCAL, IF, THEN, RETURN, TRUE, FALSE, INT, DOUBLE, FLOAT, STRING, BOOLEAN, LPAREN, RPAREN, COMMA, PLUS,
         MINUS, STAR, SLASH, EOF, EOL, END, RBRACE, LBRACE, DOT, ASSIGN, ELSE, INT_LIT, DOUBLE_LIT, FLOAT_LIT, STRING_LIT, IDENT,
         INTERP_START, INTERP_END, EQUALS, LESS_THAN, GREATER_THAN, OR, AND, NOT, GREATER_THAN_EQUALS, LESS_THAN_EQUALS, NOT_EQUALS,
-        NULLABLE, COLON, NULL, DELAY
+        NULLABLE, COLON, NULL, DELAY, WHILE, FOR, DO, BREAK, CONTINUE, LONG, LONG_LIT, IN, LBRACKET, RBRACKET
     }
 
     public enum LexerState {
@@ -33,6 +33,7 @@ public final class Lexer {
         Map.entry("false", TokenType.FALSE),
         Map.entry("end", TokenType.END),
         Map.entry("int", TokenType.INT),
+        Map.entry("long", TokenType.LONG),
         Map.entry("double", TokenType.DOUBLE),
         Map.entry("float", TokenType.FLOAT),
         Map.entry("string", TokenType.STRING),
@@ -42,7 +43,13 @@ public final class Lexer {
         Map.entry("not", TokenType.NOT),
         Map.entry("is", TokenType.EQUALS),
         Map.entry("null", TokenType.NULL),
-        Map.entry("delay", TokenType.DELAY)
+        Map.entry("delay", TokenType.DELAY),
+        Map.entry("while", TokenType.WHILE),
+        Map.entry("for", TokenType.FOR),
+        Map.entry("do", TokenType.DO),
+        Map.entry("break", TokenType.BREAK),
+        Map.entry("continue", TokenType.CONTINUE),
+        Map.entry("in", TokenType.IN)
     );
 
     public record Token(TokenType type, String lexeme, int line) {}
@@ -224,6 +231,8 @@ public final class Lexer {
             case '~' -> TokenType.NOT;
             case '?' -> TokenType.NULLABLE;
             case ':' -> TokenType.COLON;
+            case '[' -> TokenType.LBRACKET;
+            case ']' -> TokenType.RBRACKET;
             default -> throw new IllegalStateException("Unexpected character '" + character + "' at line " + tokenLine);
         };
         tokens.add(new Token(single, String.valueOf(character), tokenLine));
@@ -298,10 +307,16 @@ public final class Lexer {
         boolean suffixed = (c == 'f' || c == 'F' || c == 'd' || c == 'D')
                 && !(Helpers.isAsciiLetterOrDigit(peekNext()) || peekNext() == '_');
 
+        boolean longSuffix = !isDecimal && (c == 'l' || c == 'L')
+                && !(Helpers.isAsciiLetterOrDigit(peekNext()) || peekNext() == '_');
+
         if (suffixed) {
             sb.append(advance());
             TokenType t = (c == 'f' || c == 'F') ? TokenType.FLOAT_LIT : TokenType.DOUBLE_LIT;
             tokens.add(new Token(t, sb.toString(), tokenLine));
+        } else if (longSuffix) {
+            advance();
+            tokens.add(new Token(TokenType.LONG_LIT, sb.toString(), tokenLine));
         } else if (Helpers.isAsciiLetter(c) || c == '_') {
             throw new IllegalStateException("Invalid number literal '" + sb + c + "' at line " + tokenLine);
         } else if (isDecimal) {
