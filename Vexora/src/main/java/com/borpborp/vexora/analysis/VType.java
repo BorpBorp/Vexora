@@ -13,5 +13,7 @@ public sealed interface VType {
 
     record ListType(VType element) implements VType {}
 
+    record StructType(String name) implements VType {}
+
     enum Error implements VType { INSTANCE }
 }

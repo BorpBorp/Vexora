@@ -11,7 +11,7 @@ public final class Lexer {
         ON, FUNCTION, LOCAL, IF, THEN, RETURN, TRUE, FALSE, INT, DOUBLE, FLOAT, STRING, BOOLEAN, LPAREN, RPAREN, COMMA, PLUS,
         MINUS, STAR, SLASH, EOF, EOL, END, RBRACE, LBRACE, DOT, ASSIGN, ELSE, INT_LIT, DOUBLE_LIT, FLOAT_LIT, STRING_LIT, IDENT,
         INTERP_START, INTERP_END, EQUALS, LESS_THAN, GREATER_THAN, OR, AND, NOT, GREATER_THAN_EQUALS, LESS_THAN_EQUALS, NOT_EQUALS,
-        NULLABLE, COLON, NULL, DELAY, WHILE, FOR, DO, BREAK, CONTINUE, LONG, LONG_LIT, IN, LBRACKET, RBRACKET
+        NULLABLE, COLON, NULL, DELAY, WHILE, FOR, DO, BREAK, CONTINUE, LONG, LONG_LIT, IN, LBRACKET, RBRACKET, STRUCT, USE, AS
     }
 
     public enum LexerState {
@@ -49,7 +49,10 @@ public final class Lexer {
         Map.entry("do", TokenType.DO),
         Map.entry("break", TokenType.BREAK),
         Map.entry("continue", TokenType.CONTINUE),
-        Map.entry("in", TokenType.IN)
+        Map.entry("in", TokenType.IN),
+        Map.entry("struct", TokenType.STRUCT),
+        Map.entry("use", TokenType.USE),
+        Map.entry("as", TokenType.AS)
     );
 
     public record Token(TokenType type, String lexeme, int line) {}

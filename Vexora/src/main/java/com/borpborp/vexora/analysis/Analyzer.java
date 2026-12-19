@@ -11,15 +11,18 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.bukkit.Material;
 import org.bukkit.Server;
+import org.bukkit.block.BlockType;
+import org.bukkit.inventory.ItemType;
 import org.bukkit.persistence.PersistentDataType;
 
 import com.borpborp.vexora.core.AST;
@@ -71,6 +74,8 @@ public final class Analyzer {
     private final Map<AST.Expression, Field> javaFields = new IdentityHashMap<>();
     private final Map<AST.Expression, Constructor<?>> javaConstructors = new IdentityHashMap<>();
     private final Map<AST.DelayStatement, List<Symbol>> delayCaptures = new IdentityHashMap<>();
+    private final Map<String, List<AnalyzedScript.FieldInfo>> structs = new LinkedHashMap<>();
+    private final Map<String, Class<?>> typeAliases = new HashMap<>();
 
     private static final Map<String, Class<?>> CONSTRUCTIBLE = Map.of(
         "Vector", org.bukkit.util.Vector.class,
@@ -124,7 +129,8 @@ public final class Analyzer {
             Collections.unmodifiableMap(functionTypes),
             Collections.unmodifiableMap(declarations),
             List.copyOf(diagnostics),
-            Collections.unmodifiableMap(delayCaptures)
+            Collections.unmodifiableMap(delayCaptures),
+            Collections.unmodifiableMap(structs)
         );
     }
 
@@ -133,6 +139,8 @@ public final class Analyzer {
 
         Scope global = new Scope(null);
         declareGlobals(global);
+        declareUses(script.uses(), global);
+        declareStructs(script.structs());
         List<FunctionInfo> topLevelFunctions = declareFunctions(script.functions(), global);
 
         scriptScope = new Scope(global);
@@ -188,8 +196,34 @@ public final class Analyzer {
 
     private void declareGlobals(Scope global) {
         global.declare(new Symbol("Server", new VType.JavaType(Server.class), Symbol.Kind.GLOBAL, 0));
-        global.declare(new Symbol("Material", new VType.JavaType(Material.class), Symbol.Kind.GLOBAL, 0));
-        global.declare(new Symbol("PDT", new VType.JavaType(PersistentDataType.class), Symbol.Kind.GLOBAL, 0));
+        global.declare(new Symbol("ItemType", new VType.JavaType(ItemType.class), Symbol.Kind.GLOBAL, 0));
+        global.declare(new Symbol("BlockType", new VType.JavaType(BlockType.class), Symbol.Kind.GLOBAL, 0));
+        global.declare(new Symbol("PersistentDataType", new VType.JavaType(PersistentDataType.class), Symbol.Kind.GLOBAL, 0));
+    }
+
+    private void declareUses(List<AST.UseDeclaration> uses, Scope global) {
+        for (AST.UseDeclaration use : uses) {
+            Class<?> cls;
+            Symbol existing = global.lookup(use.name());
+            if (existing != null && existing.kind() == Symbol.Kind.GLOBAL && existing.type() instanceof VType.JavaType java) {
+                cls = java.cls();
+            } else {
+                cls = javaTypes.resolve(use.name()).orElse(null);
+            }
+            if (cls == null) {
+                error(use.line(), "Unknown class '" + use.name() + "'");
+                continue;
+            }
+
+            VType type = new VType.JavaType(cls);
+            Symbol taken = global.lookup(use.alias());
+            if (taken != null) {
+                if (!type.equals(taken.type())) error(use.line(), "'" + use.alias() + "' is already in use");
+                continue;
+            }
+            global.declare(new Symbol(use.alias(), type, Symbol.Kind.GLOBAL, use.line()));
+            typeAliases.put(use.alias(), cls);
+        }
     }
 
     private List<FunctionInfo> declareFunctions(List<AST.FunctionDeclaration> declarations, Scope global) {
@@ -199,6 +233,36 @@ public final class Analyzer {
             if (info != null) infos.add(info);
         }
         return infos;
+    }
+
+    private void declareStructs(List<AST.StructDeclaration> declarations) {
+        List<AST.StructDeclaration> accepted = new ArrayList<>();
+        for (AST.StructDeclaration declaration : declarations) {
+            String name = declaration.name();
+            if (structs.containsKey(name)) {
+                error(declaration.line(), "Strict '" + name + "' is already declared");
+            } else if (name.equals("list") || CONSTRUCTIBLE.containsKey(name) || javaTypes.resolve(name).isPresent()) {
+                error(declaration.line(), "'" + name + "' is already the name of a type; pick another name for the struct");
+            } else {
+                structs.put(name, new ArrayList<>());
+                accepted.add(declaration);
+            }
+        }
+
+        for (AST.StructDeclaration declaration : accepted) {
+            Set<String> seen = new HashSet<>();
+            for (AST.StructField field : declaration.fields()) {
+                VType type = resolveType(field.typeName(), declaration.line());
+                if (type == null) type = VType.Error.INSTANCE;
+                if (!seen.add(field.name())) {
+                    error(declaration.line(), "Struct '" + declaration.name() + "' has two fields named '" + field.name() + "'");
+                } else if (type.equals(new VType.StructType(declaration.name()))) {
+                    error(declaration.line(), "Struct '" + declaration.name() + "' can't contain itself; make the field " + declaration.name() + "?");
+                } else {
+                    structs.get(declaration.name()).add(new AnalyzedScript.FieldInfo(field.name(), type));
+                }
+            }
+        }
     }
 
     private FunctionInfo declareFunction(AST.FunctionDeclaration declaration, Scope scope) {
@@ -555,6 +619,27 @@ public final class Analyzer {
             }
             case AST.MemberAccess target -> {
                 VType owner = checkExpression(target.target(), scope);
+
+                if (Types.stripNullable(owner) instanceof VType.StructType struct) {
+                    if (Types.isNullable(owner)) {
+                        error(line, "Can't use '." + target.memberName() + "' here because the value might be null; check it with '!= null' first");
+                        return;
+                    }
+                    VType field = structFieldType(struct, target.memberName());
+                    if (field == null) {
+                        error(line, struct.name() + " has no field '" + target.memberName() + "'");
+                        return;
+                    }
+                    if (hasValue) {
+                        value = fitListLiteral(statement.value(), value, field);
+                        if (!Types.isAssignable(field, value)) {
+                            error(line, "Can't put " + Types.describe(value) + " into '" + target.memberName() + "', which is " + Types.describe(field));
+                        }
+                    }
+                    types.put(target, field);
+                    return;
+                }
+
                 Class<?> ownerClass = javaOwner(owner, target.line(), target.memberName());
                 if (ownerClass == null || !hasValue) return;
 
@@ -1020,6 +1105,20 @@ public final class Analyzer {
             error(expression.line(), Types.describe(list) + " has no property '" + expression.memberName() + "'; use size or empty");
             return VType.Error.INSTANCE;
         }
+
+        if (Types.stripNullable(owner) instanceof VType.StructType struct) {
+            if (Types.isNullable(owner)) {
+                error(expression.line(), "Can't use '." + expression.memberName() + "' here because the value might be null; check it with '!= null' first");
+                return VType.Error.INSTANCE;
+            }
+            VType field = structFieldType(struct, expression.memberName());
+            if (field == null) {
+                error(expression.line(), struct.name() + " has no field '" + expression.memberName() + "'");
+                return VType.Error.INSTANCE;
+            }
+            return field;
+        }
+
         Class<?> ownerClass = javaOwner(owner, expression.line(), expression.memberName());
         if (ownerClass == null) return VType.Error.INSTANCE;
 
@@ -1082,6 +1181,23 @@ public final class Analyzer {
             if (symbol == null) {
                 VType conversion = checkConversion(reference.name(), args, line);
                 if (conversion != null) return conversion;
+
+                List<AnalyzedScript.FieldInfo> fields = structs.get(reference.name());
+                if (fields != null) {
+                    if (args == null) return VType.Error.INSTANCE;
+                    if (args.size() != fields.size()) {
+                        error(line, "'" + reference.name() + "' has " + fields.size() + " field(s) but got " + args.size());
+                        return VType.Error.INSTANCE;
+                    }
+                    for (int i = 0; i < fields.size(); i++) {
+                        VType expected = fields.get(i).type();
+                        VType actual = fitListLiteral(expression.arguments().get(i), args.get(i), expected);
+                        if (!Types.isAssignable(expected, actual)) {
+                            error(line, "Field '" + fields.get(i).name() + "' of " + reference.name() + " is " + Types.describe(expected) + ", not " + Types.describe(actual));
+                        }
+                    }
+                    return new VType.StructType(reference.name());
+                }
 
                 Class<?> constructible = CONSTRUCTIBLE.get(reference.name());
                 if (constructible != null) {
@@ -1170,6 +1286,13 @@ public final class Analyzer {
         if (owner instanceof VType.JavaType java) return java.cls();
         if (owner == VType.Prim.STRING) return String.class;
         error(line, Types.describe(owner) + " has no member '" + member + "'");
+        return null;
+    }
+
+    private VType structFieldType(VType.StructType struct, String name) {
+        for (AnalyzedScript.FieldInfo field : structs.get(struct.name())) {
+            if (field.name().equals(name)) return field.type();
+        }
         return null;
     }
 
@@ -1316,6 +1439,8 @@ public final class Analyzer {
             case "string" -> VType.Prim.STRING;
             case "bool" -> VType.Prim.BOOL;
             default -> {
+                if (structs.containsKey(ref.name())) yield new VType.StructType(ref.name());
+                if (typeAliases.containsKey(ref.name())) yield new VType.JavaType(typeAliases.get(ref.name()));
                 var java = javaTypes.resolve(ref.name());
                 if (java.isPresent()) yield Types.fromJava(java.get());
                 error(line, "Unknown type '" + ref.name() + "'");

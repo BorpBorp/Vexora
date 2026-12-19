@@ -128,6 +128,7 @@ public final class Types {
             case VType.JavaType java -> java.cls().getSimpleName();
             case VType.FunctionType function -> "function(" + function.params().stream().map(Types::describe).collect(Collectors.joining(", ")) + ")";
             case VType.ListType list -> list.element() == null ? "empty list" : "list<" + describe(list.element()) + ">";
+            case VType.StructType struct -> struct.name();
             case VType.Error.INSTANCE -> "<error>";
             default -> throw new IllegalStateException("Unhandled VType: " + type);
         };

@@ -68,8 +68,11 @@ public class ScriptManager {
         String owner = scriptName + "#" + (++loadCounter);
         
         try {
-            byte[] bytes = new CodeGen(analyzedScript, "vexora/scripts/" + safeName).generate();
-            Class<?> cls = new ScriptLoader(getClass().getClassLoader()).define("vexora.scripts." + safeName, bytes);
+            CodeGen generator = new CodeGen(analyzedScript, "vexora/scripts/" + safeName);
+            byte[] bytes = generator.generate();
+            ScriptLoader loader = new ScriptLoader(getClass().getClassLoader());
+            generator.structClasses().forEach((internal, data) -> loader.add(internal.replace('/', '.'), data));
+            Class<?> cls = loader.define("vexora.scripts." + safeName, bytes);
 
             cls.getField("$plugin").set(null, plugin);
             cls.getField("$owner").set(null, owner);

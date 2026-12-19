@@ -3,7 +3,7 @@ package com.borpborp.vexora.core;
 import java.util.List;
 
 public final class AST {
-    public record Script(String name, List<Statement> topLevel, List<FunctionDeclaration> functions, List<ScriptEventHandler> handlers) {}
+    public record Script(String name, List<Statement> topLevel, List<FunctionDeclaration> functions, List<StructDeclaration> structs, List<ScriptEventHandler> handlers, List<UseDeclaration> uses) {}
 
     public record ScriptEventHandler(String eventName, List<HandlerParameter> parameters, List<Statement> body, int line) {}
 
@@ -27,6 +27,12 @@ public final class AST {
     public record HandlerParameter(TypeRef typeName, String name) {}
 
     public record LocalDeclaration(TypeRef typeName, String name, Expression initializer, int line) implements Statement {}
+
+    public record StructField(TypeRef typeName, String name) {}
+
+    public record StructDeclaration(String name, List<StructField> fields, int line) {}
+
+    public record UseDeclaration(String name, String alias, int line) {}
 
     public record FunctionDeclaration(String name, List<FunctionParameter> parameters, TypeRef returnType, List<Statement> functionBody, int line) implements Statement {}
 

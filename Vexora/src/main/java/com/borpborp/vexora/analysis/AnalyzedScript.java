@@ -20,8 +20,11 @@ public record AnalyzedScript(
     Map<AST.FunctionDeclaration, VType.FunctionType> functionTypes,
     Map<AST.Statement, Symbol> declarations,
     List<Diagnostic> diagnostics,
-    Map<AST.DelayStatement, List<Symbol>> delayCaptures
+    Map<AST.DelayStatement, List<Symbol>> delayCaptures,
+    Map<String, List<AnalyzedScript.FieldInfo>> structs
 ) {
+    public record FieldInfo(String name, VType type) {}
+
     public boolean hasErrors() {
         return !diagnostics.isEmpty();
     }

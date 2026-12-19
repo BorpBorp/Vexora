@@ -29,14 +29,21 @@ public class Parser {
     public Script parseScript() {
         List<FunctionDeclaration> functions = new ArrayList<>();
         List<ScriptEventHandler> handlers = new ArrayList<>();
+        List<StructDeclaration> structs = new ArrayList<>();
         List<Statement> topLevel = new ArrayList<>();
+        List<UseDeclaration> uses = new ArrayList<>();
 
         skipEols();
         while (!check(TokenType.EOF)) {
             if (check(TokenType.ON)) {
                 handlers.add(parseEventHandler());
+            } else if (check(TokenType.USE)) {
+                uses.add(parseUse());
+                endStatement();
             } else if (check(TokenType.FUNCTION)) {
                 functions.add(parseFunction());
+            } else if (check(TokenType.STRUCT)) {
+                structs.add(parseStruct());
             } else if (check(TokenType.END) || check(TokenType.ELSE) || check(TokenType.RBRACE)) {
                 throw error(peek(), "Unexpected '" + peek().lexeme() + "' with no matching block");
             } else {
@@ -46,7 +53,7 @@ public class Parser {
             skipEols();
         }
 
-        return new Script(scriptName, topLevel, functions, handlers);
+        return new Script(scriptName, topLevel, functions, structs, handlers, uses);
     }
 
     private ScriptEventHandler parseEventHandler() {
@@ -72,7 +79,41 @@ public class Parser {
         List<Statement> body = parseBody("event");
         return new ScriptEventHandler(event.lexeme(), params, body, on.line());
     }
-    
+
+    private StructDeclaration parseStruct() {
+        Token structToken = advance();
+        Token name = expect(TokenType.IDENT, "Expected struct name after 'struct'");
+        skipEols();
+
+        boolean braces = match(TokenType.LBRACE);
+        TokenType close = braces ? TokenType.RBRACE : TokenType.END;
+        List<StructField> fields = new ArrayList<>();
+
+        skipEols();
+        while (!check(close) && !check(TokenType.EOF)) {
+            Token fieldName = expect(TokenType.IDENT, "Expected field name");
+            expect(TokenType.COLON, "Expected ':' after field name");
+            TypeRef type = parseType();
+            fields.add(new StructField(type, fieldName.lexeme()));
+
+            if (!match(TokenType.COMMA) && !match(TokenType.EOL) && !check(close)) {
+                throw error(peek(), "Expected a new line or ',' after field");
+            }
+            skipEols();
+        }
+
+        expect(close, braces ? "Expected '}' to close struct" : "Expected 'end' to close struct");
+        return new StructDeclaration(name.lexeme(), fields, structToken.line());
+    }
+
+    private UseDeclaration parseUse() {
+        Token use = advance();
+        Token name = expect(TokenType.IDENT, "Expected a class name after 'use'");
+        Token alias = name;
+        if (match(TokenType.AS)) alias = expect(TokenType.IDENT, "Expected an alias after 'as'");
+        return new UseDeclaration(name.lexeme(), alias.lexeme(), use.line());
+    }
+        
     private FunctionDeclaration parseFunction() {
         Token fn = advance();
         Token name = expect(TokenType.IDENT, "Expected function name");
@@ -120,6 +161,8 @@ public class Parser {
         if (check(TokenType.FOR)) return parseFor();
         if (check(TokenType.BREAK)) return new BreakStatement(advance().line());
         if (check(TokenType.CONTINUE)) return new ContinueStatement(advance().line());
+        if (check(TokenType.STRUCT)) throw error(peek(), "Structs can only be declared at the top level");
+        if (check(TokenType.USE)) throw error(peek(), "'use' can only appear at the top level");
 
         int line = peek().line();
         Expression expr = parseExpression();

@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -40,6 +41,7 @@ public class CodeGen {
     private final List<PendingDelay> pendingDelays = new ArrayList<>();
     private int delayCounter;
     private final Deque<Label[]> loopLabels = new ArrayDeque<>();
+    private final Map<String, byte[]> structClasses = new LinkedHashMap<>();
 
     private final String scriptName;
 
@@ -67,9 +69,26 @@ public class CodeGen {
             return "L" + j.cls().getName().replace('.', '/') + ";";
         if (t instanceof VType.ListType)
             return "Ljava/util/List;";
+        if (t instanceof VType.StructType s)
+            return "L" + structClass(s.name()) + ";";
         if (t instanceof VType.Nullable n)
             return typeOf(n.inner()); // nullable primitives: sort out later
         throw new IllegalStateException("Can't make a descriptor for " + t);
+    }
+
+    public Map<String, byte[]> structClasses() {
+        return structClasses;
+    }
+
+    private String structClass(String name) {
+        return scriptName + "$" + name;
+    }
+
+    private VType structFieldType(VType.StructType struct, String name) {
+        for (AnalyzedScript.FieldInfo field : analyzed.structs().get(struct.name())) {
+            if (field.name().equals(name)) return field.type();
+        }
+        throw new IllegalStateException("No field '" + name + "' in " + struct.name());
     }
 
     private String descriptorOf(VType.FunctionType f) {
@@ -82,6 +101,7 @@ public class CodeGen {
     }
 
     public byte[] generate() {
+        emitStructClasses();
         ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
         cw.visit(V21, ACC_PUBLIC | ACC_FINAL, scriptName, null, "java/lang/Object", null);
         cw.visitField(ACC_PUBLIC | ACC_STATIC, "$plugin", "Lorg/bukkit/plugin/Plugin;", null, null).visitEnd();
@@ -233,7 +253,12 @@ public class CodeGen {
 
                 emitValue(a.value(), varType, mv);
                 mv.visitVarInsn(ISTORE + offset(varType), slots.get(target.name()));
-            } else if (a.target() instanceof MemberAccess member) {
+            } else if (a.target() instanceof MemberAccess member && analyzed.types().get(member.target()) instanceof VType.StructType struct) {
+                VType field = structFieldType(struct, member.memberName());
+                emitExpression(member.target(), mv);
+                emitValue(a.value(), field, mv);
+                mv.visitFieldInsn(PUTFIELD, structClass(struct.name()), member.memberName(), typeOf(field));
+             } else if (a.target() instanceof MemberAccess member) {
                 Method setter = analyzed.javaMembers().get(member);
 
                 emitExpression(member.target(), mv);
@@ -373,6 +398,7 @@ public class CodeGen {
             case VType.Prim.BOOL -> unboxTo("java/lang/Boolean", "booleanValue", "()Z", mv);
             case VType.Prim.STRING -> mv.visitTypeInsn(CHECKCAST, "java/lang/String");
             case VType.JavaType java -> mv.visitTypeInsn(CHECKCAST, Type.getInternalName(java.cls()));
+            case VType.StructType struct -> mv.visitTypeInsn(CHECKCAST, structClass(struct.name()));
             //case VType.ListType list -> mv.visitTypeInsn(CHECKCAST, "java/util/List"); UNUSED
             default -> {}
         }
@@ -755,6 +781,20 @@ public class CodeGen {
                     mv.visitMethodInsn(INVOKESPECIAL, owner, "<init>", Type.getConstructorDescriptor(ctor), false);
                     return;
                 }
+
+                if (analyzed.types().get(c) instanceof VType.StructType struct && functionSignatures.get(ref.name()) == null) {
+                    List<AnalyzedScript.FieldInfo> fields = analyzed.structs().get(struct.name());
+                    String internal = structClass(struct.name());
+                    StringBuilder descriptor = new StringBuilder("(");
+                    mv.visitTypeInsn(NEW, internal);
+                    mv.visitInsn(DUP);
+                    for (int i = 0; i < fields.size(); i++) {
+                        emitValue(c.arguments().get(i), fields.get(i).type(), mv);
+                        descriptor.append(typeOf(fields.get(i).type()));
+                    }
+                    mv.visitMethodInsn(INVOKESPECIAL, internal, "<init>", descriptor.append(")V").toString(), false);
+                    return;
+                }
                 
                 if (functionSignatures.get(ref.name()) == null) {
                     Expression arg = c.arguments().get(0);
@@ -807,7 +847,11 @@ public class CodeGen {
             emitInterpolated(is, false, mv);
         } else if (e instanceof ListLiteral list) {
             emitListLiteral(list, mv);
-        } else if (e instanceof MemberAccess ma && analyzed.types().get(ma.target()) instanceof VType.ListType) {
+        } else if (e instanceof MemberAccess ma && analyzed.types().get(ma.target()) instanceof VType.StructType struct) {
+            emitExpression(ma.target(), mv);
+            VType field = structFieldType(struct, ma.memberName());
+            mv.visitFieldInsn(GETFIELD, structClass(struct.name()), ma.memberName(), typeOf(field));
+         } else if (e instanceof MemberAccess ma && analyzed.types().get(ma.target()) instanceof VType.ListType) {
             emitExpression(ma.target(), mv);
             if (ma.memberName().equals("size")) {
                 mv.visitMethodInsn(INVOKEINTERFACE, "java/util/List", "size", "()I", true);
@@ -920,7 +964,7 @@ public class CodeGen {
     }
 
     private static boolean isReference(VType type) {
-        return type == VType.Prim.STRING || type instanceof VType.JavaType || type instanceof VType.ListType;
+        return type == VType.Prim.STRING || type instanceof VType.JavaType || type instanceof VType.ListType || type instanceof VType.StructType;
     }
 
     private void emitEqualityOperand(Expression e, VType type, VType otherType, MethodVisitor mv) {
@@ -1015,6 +1059,63 @@ public class CodeGen {
             emitExpression(e, mv);
         }
         convert(from, to, mv);
+    }
+
+    private void emitStructClasses() {
+        for (Map.Entry<String, List<AnalyzedScript.FieldInfo>> entry : analyzed.structs().entrySet()) {
+            String internal = structClass(entry.getKey());
+            List<AnalyzedScript.FieldInfo> fields = entry.getValue();
+
+            ClassWriter sw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+            sw.visit(V21, ACC_PUBLIC | ACC_FINAL, internal, null, "java/lang/Object", null);
+
+            StringBuilder ctor = new StringBuilder("(");
+            for (AnalyzedScript.FieldInfo field : fields) {
+                sw.visitField(ACC_PUBLIC, field.name(), typeOf(field.type()), null, null).visitEnd();
+                ctor.append(typeOf(field.type()));
+            }
+            ctor.append(")V");
+
+            MethodVisitor init = sw.visitMethod(ACC_PUBLIC, "<init>", ctor.toString(), null, null);
+            init.visitCode();
+            init.visitVarInsn(ALOAD, 0);
+            init.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+            int slot = 1;
+            for (AnalyzedScript.FieldInfo field : fields) {
+                init.visitVarInsn(ALOAD, 0);
+                init.visitVarInsn(ILOAD + offset(field.type()), slot);
+                init.visitFieldInsn(PUTFIELD, internal, field.name(), typeOf(field.type()));
+                slot += (field.type() == VType.Prim.LONG || field.type() == VType.Prim.DOUBLE) ? 2 : 1;
+            }
+            init.visitInsn(RETURN);
+            init.visitMaxs(0, 0);
+            init.visitEnd();
+
+            String sb = "java/lang/StringBuilder";
+            MethodVisitor str = sw.visitMethod(ACC_PUBLIC, "toString", "()Ljava/lang/String;", null, null);
+            str.visitCode();
+            str.visitTypeInsn(NEW, sb);
+            str.visitInsn(DUP);
+            str.visitLdcInsn(entry.getKey() + "(");
+            str.visitMethodInsn(INVOKESPECIAL, sb, "<init>", "(Ljava/lang/String;)V", false);
+            for (int i = 0; i < fields.size(); i++) {
+                AnalyzedScript.FieldInfo field = fields.get(i);
+                str.visitLdcInsn((i == 0 ? "" : ", ") + field.name() + "=");
+                str.visitMethodInsn(INVOKEVIRTUAL, sb, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", false);
+                str.visitVarInsn(ALOAD, 0);
+                str.visitFieldInsn(GETFIELD, internal, field.name(), typeOf(field.type()));
+                str.visitMethodInsn(INVOKEVIRTUAL, sb, "append", appendDescriptor(field.type()), false);
+            }
+            str.visitLdcInsn(")");
+            str.visitMethodInsn(INVOKEVIRTUAL, sb, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", false);
+            str.visitMethodInsn(INVOKEVIRTUAL, sb, "toString", "()Ljava/lang/String;", false);
+            str.visitInsn(ARETURN);
+            str.visitMaxs(0, 0);
+            str.visitEnd();
+
+            sw.visitEnd();
+            structClasses.put(internal, sw.toByteArray());
+        }
     }
 
     private String appendDescriptor(VType type) {
