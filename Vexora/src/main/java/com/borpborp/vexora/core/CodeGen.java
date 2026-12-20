@@ -19,6 +19,7 @@ import static org.objectweb.asm.Opcodes.*;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -143,7 +144,11 @@ public class CodeGen {
                 mv.visitInsn(RETURN);
             }
 
-            mv.visitMaxs(0, 0);
+            try {
+                mv.visitMaxs(0, 0);
+            } catch (RuntimeException e) {
+                throw new IllegalStateException("Couldn't work out the stack for function '" + fn.name() + "'", e);
+            }
             mv.visitEnd();
         }
 
@@ -811,7 +816,10 @@ public class CodeGen {
                 }
                 mv.visitMethodInsn(INVOKESTATIC, scriptName, ref.name(), descriptorOf(sig), false);
             } else if (c.callee() instanceof MemberAccess member) {
-                emitExpression(member.target(), mv);
+                Method resolvedMethod = analyzed.javaMembers().get(c);
+                if (resolvedMethod == null || !Modifier.isStatic(resolvedMethod.getModifiers())) {
+                    emitExpression(member.target(), mv);
+                }
                 if (analyzed.types().get(member.target()) instanceof VType.ListType list) {
                     emitListCall(list, member.memberName(), c.arguments(), mv);
                     return;
@@ -1136,7 +1144,9 @@ public class CodeGen {
         String descriptor = Type.getMethodDescriptor(m);
         boolean isInterface = m.getDeclaringClass().isInterface();
 
-        if (isInterface) {
+        if (Modifier.isStatic(m.getModifiers())) {
+            mv.visitMethodInsn(INVOKESTATIC, owner, name, descriptor, isInterface);
+        } else if (isInterface) {
             mv.visitMethodInsn(INVOKEINTERFACE, owner, name, descriptor, isInterface);
         } else {
             mv.visitMethodInsn(INVOKEVIRTUAL, owner, name, descriptor, false);

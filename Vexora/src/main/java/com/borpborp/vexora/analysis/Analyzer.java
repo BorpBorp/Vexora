@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.bukkit.Material;
 import org.bukkit.Server;
 import org.bukkit.block.BlockType;
 import org.bukkit.inventory.ItemType;
@@ -152,11 +153,24 @@ public final class Analyzer {
         checkBlock(script.topLevel(), scriptScope);
         contexts.pop();
 
-        for (FunctionInfo info : topLevelFunctions) {
-            ensureChecked(info);
-        }
         for (AST.ScriptEventHandler handler : script.handlers()) {
             checkHandler(handler, scriptScope);
+        }
+
+        boolean progress = true;
+        while (progress) {
+            progress = false;
+            for (FunctionInfo info : topLevelFunctions) {
+                if (info.state == CheckState.UNCHECKED && !info.paramTypes.contains(null)) {
+                    ensureChecked(info);
+                    if (info.state != CheckState.UNCHECKED) progress = true;
+                }
+            }
+        }
+        for (FunctionInfo info : topLevelFunctions) {
+            if (info.state == CheckState.UNCHECKED) {
+                error(info.declaration.line(), "Can't tell the parameter types of '" + info.declaration.name() + "' because it's never called; add types like 'a: int'");
+            }
         }
     }
 
@@ -198,6 +212,8 @@ public final class Analyzer {
         global.declare(new Symbol("Server", new VType.JavaType(Server.class), Symbol.Kind.GLOBAL, 0));
         global.declare(new Symbol("ItemType", new VType.JavaType(ItemType.class), Symbol.Kind.GLOBAL, 0));
         global.declare(new Symbol("BlockType", new VType.JavaType(BlockType.class), Symbol.Kind.GLOBAL, 0));
+        global.declare(new Symbol("Material", new VType.JavaType(Material.class), Symbol.Kind.GLOBAL, 0));
+        global.declare(new Symbol("Math", new VType.JavaType(Math.class), Symbol.Kind.GLOBAL, 0));
         global.declare(new Symbol("PersistentDataType", new VType.JavaType(PersistentDataType.class), Symbol.Kind.GLOBAL, 0));
     }
 
@@ -267,7 +283,17 @@ public final class Analyzer {
 
     private FunctionInfo declareFunction(AST.FunctionDeclaration declaration, Scope scope) {
         List<VType> paramTypes = new ArrayList<>();
+        boolean topLevel = scope.parent() == null;
         for (AST.FunctionParameter param : declaration.parameters()) {
+            if (param.typeName() == null) {
+                if (topLevel) {
+                    paramTypes.add(null);
+                } else {
+                    error(declaration.line(), "Parameter '" + param.name() + "' needs a type");
+                    paramTypes.add(VType.Error.INSTANCE);
+                }
+                continue;
+            }
             VType type = resolveType(param.typeName(), declaration.line());
             if (type == null) {
                 error(declaration.line(), "Parameter '" + param.name() + "' needs a type");
@@ -1166,6 +1192,10 @@ public final class Analyzer {
             if (ownerClass == null || args == null) return VType.Error.INSTANCE;
 
             JavaInterop.Resolution method = interop.findMethod(ownerClass, member.memberName(), args);
+            if (method.method() == null && isGlobalName(member.target(), scope)) {
+                JavaInterop.Resolution found = interop.findStaticMethod(ownerClass, member.memberName(), args);
+                if (found.method() != null) method = found;
+            }
             if (method.error() != null) {
                 error(line, method.error());
                 return VType.Error.INSTANCE;
@@ -1220,6 +1250,13 @@ public final class Analyzer {
                 error(line, "'" + reference.name() + "' is not a function");
                 return VType.Error.INSTANCE;
             }
+
+            for (int i = 0; i < info.paramTypes.size(); i++) {
+                if (info.paramTypes.get(i) != null) continue;
+                if (args != null && i < args.size()) inferParam(info, i, args.get(i), line);
+                else info.paramTypes.set(i, VType.Error.INSTANCE);
+            }
+
             if (args != null) {
                 for (int i = 0; i < args.size() && i < info.paramTypes.size(); i++) {
                     args.set(i, fitListLiteral(expression.arguments().get(i), args.get(i), info.paramTypes.get(i)));
@@ -1264,6 +1301,16 @@ public final class Analyzer {
                 String param = info.declaration.parameters().get(i).name();
                 error(line, "Argument '" + param + "' of '" + name + "' must be " + Types.describe(info.paramTypes.get(i)) + ", not " + Types.describe(args.get(i)));
             }
+        }
+    }
+
+    private void inferParam(FunctionInfo info, int index, VType arg, int line) {
+        String param = info.declaration.parameters().get(index).name();
+        if (arg == VType.Prim.NULL || arg == VType.Prim.VOID || isEmptyList(arg)) {
+            error(line, "Can't tell the type of '" + param + "' in '" + info.declaration.name() + "' from this call; add a type like '" + param + ": int'");
+            info.paramTypes.set(index, VType.Error.INSTANCE);
+        } else {
+            info.paramTypes.set(index, arg);
         }
     }
 
@@ -1630,5 +1677,11 @@ public final class Analyzer {
             }
         }
         return false;
+    }
+
+    private boolean isGlobalName(AST.Expression target, Scope scope) {
+        if (!(target instanceof AST.VariableReference ref)) return false;
+        Symbol symbol = scope.lookup(ref.name());
+        return symbol != null && symbol.kind() == Symbol.Kind.GLOBAL;
     }
 }

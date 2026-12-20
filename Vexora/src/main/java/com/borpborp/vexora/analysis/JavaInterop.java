@@ -29,6 +29,7 @@ public final class JavaInterop {
     private static final Set<String> BLOCKED_OBJECT_METHODS = Set.of("wait", "notify", "notifyAll", "getClass");
 
     private final Map<Class<?>, List<Method>> methodCache = new ConcurrentHashMap<>();
+    private final Map<Class<?>, List<Method>> staticCache = new ConcurrentHashMap<>();
 
     public Resolution findGetter(Class<?> owner, String property) {
         String cap = capitalize(property);
@@ -113,11 +114,19 @@ public final class JavaInterop {
         return Resolution.failed(owner.getSimpleName() + " has no method '" + name + "' that takes (" + args + ")");
     }
 
+    public Resolution findStaticMethod(Class<?> owner, String name, List<VType> argTypes) {
+        return pick(owner, name, argTypes, staticMethods(owner));
+    }
+
     private Resolution pick(Class<?> owner, String name, List<VType> argTypes) {
+        return pick(owner, name, argTypes, methods(owner));
+    }
+
+    private Resolution pick(Class<?> owner, String name, List<VType> argTypes, List<Method> candidates) {
         int bestCost = Integer.MAX_VALUE;
         List<Method> best = new ArrayList<>();
 
-        for (Method method : methods(owner)) {
+        for (Method method : candidates) {
             if (!method.getName().equals(name)) continue;
             Class<?>[] params = method.getParameterTypes();
 
@@ -214,6 +223,18 @@ public final class JavaInterop {
 
     private List<Method> methods(Class<?> owner) {
         return methodCache.computeIfAbsent(owner, JavaInterop::collectMethods);
+    }
+
+    private List<Method> staticMethods(Class<?> owner) {
+        return staticCache.computeIfAbsent(owner, cls -> {
+            try {
+                return java.util.Arrays.stream(cls.getMethods())
+                    .filter(m -> Modifier.isStatic(m.getModifiers()) && !m.isSynthetic())
+                    .toList();
+            } catch (LinkageError e) {
+                return List.of();
+            }
+        });
     }
 
     private static List<Method> collectMethods(Class<?> owner) {

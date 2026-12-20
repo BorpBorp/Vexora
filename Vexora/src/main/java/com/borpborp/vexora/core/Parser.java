@@ -122,8 +122,9 @@ public class Parser {
         List<FunctionParameter> params = new ArrayList<>();
         if (!check(TokenType.RPAREN)) {
             do {
-                TypeRef type = parseType();
                 Token paramName = expect(TokenType.IDENT, "Expected parameter name");
+                TypeRef type = null;
+                if (match(TokenType.COLON)) type = parseType();
                 params.add(new FunctionParameter(type, paramName.lexeme()));
             } while (match(TokenType.COMMA));
         }
