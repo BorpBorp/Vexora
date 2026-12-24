@@ -29,6 +29,7 @@ import org.bukkit.persistence.PersistentDataType;
 import com.borpborp.vexora.core.AST;
 import com.borpborp.vexora.core.AST.HandlerParameter;
 import com.borpborp.vexora.core.Lexer.TokenType;
+import com.borpborp.vexora.storage.ScriptStorage;
 
 public final class Analyzer {
     private enum ContextKind { TOP_LEVEL, FUNCTION, HANDLER, DELAY }
@@ -215,6 +216,7 @@ public final class Analyzer {
         global.declare(new Symbol("Material", new VType.JavaType(Material.class), Symbol.Kind.GLOBAL, 0));
         global.declare(new Symbol("Math", new VType.JavaType(Math.class), Symbol.Kind.GLOBAL, 0));
         global.declare(new Symbol("PersistentDataType", new VType.JavaType(PersistentDataType.class), Symbol.Kind.GLOBAL, 0));
+        global.declare(new Symbol("Storage", new VType.JavaType(ScriptStorage.class), Symbol.Kind.GLOBAL, 0));
     }
 
     private void declareUses(List<AST.UseDeclaration> uses, Scope global) {

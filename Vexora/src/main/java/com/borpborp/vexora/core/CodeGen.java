@@ -13,6 +13,7 @@ import com.borpborp.vexora.analysis.VType;
 import com.borpborp.vexora.analysis.VType.*;
 import com.borpborp.vexora.core.AST.*;
 import com.borpborp.vexora.core.Lexer.TokenType;
+import com.borpborp.vexora.storage.ScriptStorage;
 
 import static org.objectweb.asm.Opcodes.*;
 
@@ -107,6 +108,7 @@ public class CodeGen {
         cw.visit(V21, ACC_PUBLIC | ACC_FINAL, scriptName, null, "java/lang/Object", null);
         cw.visitField(ACC_PUBLIC | ACC_STATIC, "$plugin", "Lorg/bukkit/plugin/Plugin;", null, null).visitEnd();
         cw.visitField(ACC_PUBLIC | ACC_STATIC, "$owner", "Ljava/lang/String;", null, null).visitEnd();
+        cw.visitField(ACC_PUBLIC | ACC_STATIC, "$storage", "Lcom/borpborp/vexora/storage/ScriptStorage;", null, null).visitEnd();
 
         for (Statement st : analyzed.script().topLevel()) {
             if (st instanceof LocalDeclaration d) {
@@ -702,7 +704,12 @@ public class CodeGen {
             Symbol analyzerSymbol = analyzed.resolved().get(v);
 
             if (analyzerSymbol != null && analyzerSymbol.kind() == Symbol.Kind.GLOBAL) {
-                mv.visitMethodInsn(INVOKESTATIC, "org/bukkit/Bukkit", "getServer", "()Lorg/bukkit/Server;", false);
+                if (analyzerSymbol.type() instanceof VType.JavaType jt && jt.cls() == ScriptStorage.class) {
+                    mv.visitFieldInsn(GETSTATIC, scriptName, "$storage",
+                        "Lcom/borpborp/vexora/storage/ScriptStorage;");
+                } else {
+                    mv.visitMethodInsn(INVOKESTATIC, "org/bukkit/Bukkit", "getServer", "()Lorg/bukkit/Server;", false);
+                }
                 return;
             }
 

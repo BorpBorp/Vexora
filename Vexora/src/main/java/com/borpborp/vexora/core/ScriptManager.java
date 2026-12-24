@@ -25,6 +25,7 @@ import com.borpborp.vexora.analysis.EventRegistry;
 import com.borpborp.vexora.analysis.JavaInterop;
 import com.borpborp.vexora.core.AST.Script;
 import com.borpborp.vexora.core.AST.ScriptEventHandler;
+import com.borpborp.vexora.storage.ScriptStorage;
 
 public class ScriptManager {
     File scriptFolder;
@@ -76,6 +77,7 @@ public class ScriptManager {
 
             cls.getField("$plugin").set(null, plugin);
             cls.getField("$owner").set(null, owner);
+            cls.getField("$storage").set(null, new ScriptStorage());
             cls.getMethod("$init").invoke(null);
 
             for (int i = 0; i < analyzedScript.script().handlers().size(); i++) {
